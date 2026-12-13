@@ -6,6 +6,9 @@ EditorBuildSettings:
   serializedVersion: 2
   m_Scenes:
   - enabled: 1
+    path: Assets/Ates/Scenes/MultiplayerArena.unity
+    guid: a17e335fa8e6c7645b1263711862a82e
+  - enabled: 1
     path: Assets/Ates/Scenes/MainMenu.unity
     guid: fff0ff00a35693b42b7f03f43f432b93
   - enabled: 1

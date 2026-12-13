@@ -34,14 +34,22 @@ namespace FishNet.Utility
         /// <summary>
         /// Creates a SceneHandle from raw scene handle data.
         /// </summary>
+#if UNITY_6000_5_OR_NEWER
         public static SceneHandle SceneHandleFromRaw(ulong rawHandle)
         {
-#if UNITY_6000_5_OR_NEWER
             return SceneHandle.FromRawData(rawHandle);
-#else
-            return (SceneHandle)(int)rawHandle;
-#endif
         }
+#elif UNITY_6000_3_OR_NEWER
+        public static SceneHandle SceneHandleFromRaw(ulong rawHandle)
+        {
+            return (SceneHandle)(int)rawHandle;
+        }
+#else
+        public static int SceneHandleFromRaw(ulong rawHandle)
+        {
+            return (int)rawHandle;
+        }
+#endif
 
         /// <summary>
         /// Returns true if the scene has a non-zero raw handle.

@@ -11,6 +11,8 @@ using FishNet.Managing.Statistic;
 using FishNet.Managing.Timing;
 using FishNet.Managing.Transporting;
 using FishNet.Object;
+using FishNet.Transporting.Bayou;
+using FishNet.Transporting.Multipass;
 using FishNet.Transporting.Tugboat;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -146,6 +148,57 @@ public static class DedicatedSceneSetup
         };
         var report = BuildPipeline.BuildPlayer(opts);
         Debug.Log($"[DedicatedSceneSetup] Android APK build result: {report.summary.result} -> {opts.locationPathName}");
+    }
+
+    [MenuItem("JamInEye Multiplayer/6. Build Linux Dedicated Server (Cloud VPS)")]
+    public static void BuildLinuxDedicatedServer()
+    {
+        EnsureSceneReady();
+        BuildPlayerOptions opts = new BuildPlayerOptions
+        {
+            scenes = new[] { ArenaScenePath },
+            locationPathName = "Builds/LinuxServer/JamInEyeServer.x86_64",
+            target = BuildTarget.StandaloneLinux64,
+            subtarget = (int)StandaloneBuildSubtarget.Server,
+            options = BuildOptions.Development
+        };
+        var report = BuildPipeline.BuildPlayer(opts);
+        Debug.Log($"[DedicatedSceneSetup] Linux Dedicated Server build result: {report.summary.result} -> {opts.locationPathName}");
+    }
+
+    [MenuItem("JamInEye Multiplayer/7. Export iOS Xcode Project (Native iPhone App)")]
+    public static void ExportIOSXcodeProject()
+    {
+        EnsureSceneReady();
+        ConfigureMobileSettings();
+        BuildPlayerOptions opts = new BuildPlayerOptions
+        {
+            scenes = new[] { ArenaScenePath },
+            locationPathName = "Builds/iOS_Xcode",
+            target = BuildTarget.iOS,
+            options = BuildOptions.Development
+        };
+        var report = BuildPipeline.BuildPlayer(opts);
+        Debug.Log($"[DedicatedSceneSetup] iOS Xcode export result: {report.summary.result} -> {opts.locationPathName}");
+    }
+
+    [MenuItem("JamInEye Multiplayer/8. Build WebGL (iPhone Safari over Internet)")]
+    public static void BuildWebGLForIPhone()
+    {
+        EnsureSceneReady();
+        PlayerSettings.WebGL.compressionFormat = WebGLCompressionFormat.Disabled;
+        PlayerSettings.WebGL.decompressionFallback = true;
+        PlayerSettings.runInBackground = true;
+
+        BuildPlayerOptions opts = new BuildPlayerOptions
+        {
+            scenes = new[] { ArenaScenePath },
+            locationPathName = "Builds/WebGL",
+            target = BuildTarget.WebGL,
+            options = BuildOptions.Development
+        };
+        var report = BuildPipeline.BuildPlayer(opts);
+        Debug.Log($"[DedicatedSceneSetup] WebGL (iPhone Safari) build result: {report.summary.result} -> {opts.locationPathName}");
     }
 
     private static void EnsureSceneReady()
@@ -303,7 +356,7 @@ public static class DedicatedSceneSetup
         CreateShadowZone("RightUpperShadowPocket", shadowsParent.transform, new Vector2(4.5f, 3.4f), new Vector2(3.0f, 2.2f), squareSprite);
         CreateShadowZone("RightLowerShadowPocket", shadowsParent.transform, new Vector2(4.5f, -3.4f), new Vector2(3.0f, 2.2f), squareSprite);
 
-        // 4. FishNet NetworkManager (Dedicated Server Ready)
+        // 4. FishNet NetworkManager (Dedicated Server Ready: Multipass = Tugboat UDP 7770 + Bayou WebSocket TCP 7770)
         GameObject nmGo = new GameObject("NetworkManager");
         nmGo.AddComponent<NetworkManager>();
         ServerManager serverMgr = GetOrAdd<ServerManager>(nmGo);
@@ -313,7 +366,9 @@ public static class DedicatedSceneSetup
         GetOrAdd<FishNet.Managing.Scened.SceneManager>(nmGo);
         GetOrAdd<ObserverManager>(nmGo);
         StatisticsManager statsMgr = GetOrAdd<StatisticsManager>(nmGo);
+        Multipass multipass = GetOrAdd<Multipass>(nmGo);
         Tugboat tugboat = GetOrAdd<Tugboat>(nmGo);
+        Bayou bayou = GetOrAdd<Bayou>(nmGo);
         PlayerSpawner playerSpawner = GetOrAdd<PlayerSpawner>(nmGo);
         GetOrAdd<DedicatedServerBootstrap>(nmGo);
         GetOrAdd<LatencyTestController>(nmGo);
@@ -321,9 +376,36 @@ public static class DedicatedSceneSetup
         SerializedObject tugSo = new SerializedObject(tugboat);
         SetIntProp(tugSo, "_port", 7770);
         SetStringProp(tugSo, "_clientAddress", "127.0.0.1");
+        SetStringProp(tugSo, "_ipv4BindAddress", "0.0.0.0");
         tugSo.ApplyModifiedPropertiesWithoutUndo();
 
-        transportMgr.Transport = tugboat;
+        SerializedObject bayouSo = new SerializedObject(bayou);
+        SetIntProp(bayouSo, "_port", 7770);
+        SetBoolProp(bayouSo, "_useWss", false);
+        SetStringProp(bayouSo, "_clientAddress", "127.0.0.1");
+        bayouSo.ApplyModifiedPropertiesWithoutUndo();
+
+        multipass.GlobalServerActions = true;
+        SerializedObject mpSo = new SerializedObject(multipass);
+        SerializedProperty transportsProp = mpSo.FindProperty("_transports");
+        if (transportsProp != null)
+        {
+            transportsProp.ClearArray();
+            transportsProp.InsertArrayElementAtIndex(0);
+            transportsProp.GetArrayElementAtIndex(0).objectReferenceValue = tugboat;
+            transportsProp.InsertArrayElementAtIndex(1);
+            transportsProp.GetArrayElementAtIndex(1).objectReferenceValue = bayou;
+        }
+        SerializedProperty clientTransportProp = mpSo.FindProperty("_clientTransport");
+        if (clientTransportProp != null)
+            clientTransportProp.objectReferenceValue = tugboat;
+        mpSo.ApplyModifiedPropertiesWithoutUndo();
+
+        transportMgr.Transport = multipass;
+        SerializedObject tmSo = new SerializedObject(transportMgr);
+        SerializedProperty tmTransportProp = tmSo.FindProperty("Transport");
+        if (tmTransportProp != null) tmTransportProp.objectReferenceValue = multipass;
+        tmSo.ApplyModifiedPropertiesWithoutUndo();
 
         SerializedObject srvSo = new SerializedObject(serverMgr);
         SetBoolProp(srvSo, "_startOnHeadless", false); // DedicatedServerBootstrap controls startup cleanly

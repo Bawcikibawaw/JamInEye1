@@ -47,6 +47,21 @@ public class MultiplayerHud : MonoBehaviour
         _whiteTex.SetPixel(0, 0, Color.white);
         _whiteTex.Apply();
 
+#if UNITY_WEBGL && !UNITY_EDITOR
+        // Auto-fill the AWS server IP from the URL the iPhone opened (e.g. http://<AWS_IP>:8080)
+        try
+        {
+            if (!string.IsNullOrEmpty(Application.absoluteURL))
+            {
+                Uri uri = new Uri(Application.absoluteURL);
+                if (!string.IsNullOrEmpty(uri.Host))
+                    _address = uri.Host;
+            }
+        }
+        catch { }
+        showTouchJoystickOnDesktop = true;
+#endif
+
         NetworkGameState.OnBannerFlash += HandleBanner;
         NetworkSlimePlayer.OnLocalFeedback += HandleBanner;
     }
@@ -75,7 +90,7 @@ public class MultiplayerHud : MonoBehaviour
         NetworkManager nm = InstanceFinder.NetworkManager;
         if (nm == null || !nm.ClientManager.Started) return false;
         if (NetworkSlimePlayer.Local == null || NetworkSlimePlayer.Local.OrbRoleValue == OrbRole.Spectator) return false;
-        return Application.isMobilePlatform || showTouchJoystickOnDesktop;
+        return Application.isMobilePlatform || Input.touchSupported || showTouchJoystickOnDesktop;
     }
 
     private void UpdateVirtualJoystickInput()
@@ -203,15 +218,18 @@ public class MultiplayerHud : MonoBehaviour
             float btnH = 34f * uiScale;
             if (GUILayout.Button("Join Server (Start Client)", _buttonStyle, GUILayout.Height(btnH)))
             {
+                DedicatedServerBootstrap.ConfigureMultipassClientTransport(nm);
                 nm.TransportManager.Transport.SetClientAddress(_address.Trim());
                 nm.TransportManager.Transport.SetPort(_port);
                 nm.ClientManager.StartConnection();
             }
 
+#if !UNITY_WEBGL || UNITY_EDITOR
             if (allowListenHostButton)
             {
                 if (GUILayout.Button("Start Host (Server + Client)", _buttonStyle, GUILayout.Height(btnH)))
                 {
+                    DedicatedServerBootstrap.ConfigureMultipassClientTransport(nm);
                     nm.TransportManager.Transport.SetPort(_port);
                     nm.TransportManager.Transport.SetClientAddress("127.0.0.1");
                     nm.ServerManager.StartConnection();
@@ -226,6 +244,7 @@ public class MultiplayerHud : MonoBehaviour
                     nm.ServerManager.StartConnection();
                 }
             }
+#endif
         }
         else
         {

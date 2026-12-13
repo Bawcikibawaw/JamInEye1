@@ -5,6 +5,9 @@ using FishNet;
 using FishNet.Connection;
 using FishNet.Managing;
 using FishNet.Transporting;
+using FishNet.Transporting.Bayou;
+using FishNet.Transporting.Multipass;
+using FishNet.Transporting.Tugboat;
 using UnityEngine;
 
 /// <summary>
@@ -42,6 +45,7 @@ public class DedicatedServerBootstrap : MonoBehaviour
         _nm.ClientManager.OnClientConnectionState += OnClientState;
 
         ushort port = ReadPortFromArgs(defaultPort);
+        ConfigureMultipassClientTransport(_nm);
         if (_nm.TransportManager != null && _nm.TransportManager.Transport != null)
         {
             _nm.TransportManager.Transport.SetPort(port);
@@ -49,9 +53,22 @@ public class DedicatedServerBootstrap : MonoBehaviour
 
         if (autoStartInBatchModeOrServer && ShouldAutoStartDedicatedServer())
         {
-            Debug.Log($"[DedicatedServer] Auto-starting dedicated server on {GetLocalIPv4()}:{port}...");
+            Debug.Log($"[DedicatedServer] Auto-starting dedicated server on 0.0.0.0:{port} (UDP Tugboat + WS Bayou)...");
             _nm.ServerManager.StartConnection();
         }
+    }
+
+    public static void ConfigureMultipassClientTransport(NetworkManager nm)
+    {
+        if (nm == null || nm.TransportManager == null) return;
+        Multipass mp = nm.TransportManager.Transport as Multipass;
+        if (mp == null) return;
+
+#if UNITY_WEBGL && !UNITY_EDITOR
+        mp.SetClientTransport<Bayou>();
+#else
+        mp.SetClientTransport<Tugboat>();
+#endif
     }
 
     private void OnDestroy()
