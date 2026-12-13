@@ -1,5 +1,6 @@
 // SlimeThrower.cs
 using UnityEngine;
+using UnityEngine.EventSystems;
 using System.Collections.Generic;
 
 [RequireComponent(typeof(Rigidbody2D))]
@@ -49,6 +50,8 @@ public class SlimeThrower : MonoBehaviour
     private Vector2[] _initialOffsets;
     private Rigidbody2D[] _edgeRBs;
     private Vector2 _dragStartScreen;
+    private Vector2 _currentDragDelta;
+    private Vector2 _wasdInput;
     private bool _isDragging, _isFlying;
     private int _playerLayer, _wallLayer;
     private PlayerStats _stats;
@@ -64,6 +67,7 @@ public class SlimeThrower : MonoBehaviour
 
         foreach (var bone in edgeBones)
         {
+            if (bone == null) continue;
             var col = bone.GetComponent<Collider2D>();
             if (col != null) col.enabled = false;
         }
@@ -76,6 +80,7 @@ public class SlimeThrower : MonoBehaviour
 
         foreach (var bone in edgeBones)
         {
+            if (bone == null) continue;
             var col = bone.GetComponent<Collider2D>();
             if (col != null) col.enabled = true;
         }
@@ -99,6 +104,7 @@ public class SlimeThrower : MonoBehaviour
 
         for (int i = 0; i < edgeBones.Length; i++)
         {
+            if (edgeBones[i] == null) continue;
             _initialOffsets[i] = edgeBones[i].transform.localPosition;
             _edgeRBs[i] = edgeBones[i].GetComponent<Rigidbody2D>();
             if (_edgeRBs[i] != null)
@@ -109,25 +115,70 @@ public class SlimeThrower : MonoBehaviour
         }
     }
 
+    void OnDisable()
+    {
+        CancelDragging();
+    }
+
     void Update()
     {
         transform.localPosition = new Vector3(transform.localPosition.x, transform.localPosition.y, 0f);
 
-        if (launchGraceTimer > 0) launchGraceTimer -= Time.deltaTime;
-        if (bounceGraceTimer > 0) bounceGraceTimer -= Time.deltaTime;
+        // Block gameplay input while paused, fading, or frozen
+        if (PauseMenu.IsPaused || Time.timeScale <= 0f || (FadeManager.Instance != null && FadeManager.Instance.IsFading))
+        {
+            _wasdInput = Vector2.zero;
+            if (_isDragging) CancelDragging();
+            return;
+        }
 
-        if (_isFlying) UpdateFlight();
-        if (canMoveWASD && !_isDragging) HandleWASD();
+        if (launchGraceTimer > 0f) launchGraceTimer -= Time.deltaTime;
+        if (bounceGraceTimer > 0f) bounceGraceTimer -= Time.deltaTime;
 
-        if (Input.GetMouseButtonDown(0)) StartDragging();
-        if (Input.GetMouseButton(0) && _isDragging) UpdateDragging();
-        if (Input.GetMouseButtonUp(0) && _isDragging) Launch();
+        // Read WASD input in Update; physics forces run in FixedUpdate
+        if (canMoveWASD && !_isDragging)
+        {
+            float h = Input.GetAxisRaw("Horizontal");
+            float v = Input.GetAxisRaw("Vertical");
+            _wasdInput = new Vector2(h, v).normalized;
+        }
+        else
+        {
+            _wasdInput = Vector2.zero;
+        }
 
-        UpdateVisualsAndMagneticPull();
+        if (Input.GetMouseButtonDown(0) && !IsPointerOverUI())
+            StartDragging();
+        if (Input.GetMouseButton(0) && _isDragging)
+            UpdateDragging();
+        if (Input.GetMouseButtonUp(0) && _isDragging)
+            Launch();
+
+        UpdateVisuals();
     }
 
-    private void UpdateVisualsAndMagneticPull()
+    void FixedUpdate()
     {
+        if (PauseMenu.IsPaused || Time.timeScale <= 0f) return;
+
+        if (_isFlying) UpdateFlightFixed();
+        if (canMoveWASD && !_isDragging) HandleWASDFixed();
+
+        UpdateBonePhysicsFixed();
+    }
+
+    private bool IsPointerOverUI()
+    {
+        return EventSystem.current != null && EventSystem.current.IsPointerOverGameObject();
+    }
+
+    private void UpdateVisuals()
+    {
+        // Prune any destroyed shadow colliders
+        for (int i = activeShadows.Count - 1; i >= 0; i--)
+        {
+            if (activeShadows[i] == null) activeShadows.RemoveAt(i);
+        }
 
         if (_mainSR != null)
         {
@@ -139,7 +190,10 @@ public class SlimeThrower : MonoBehaviour
         }
 
         _currentSqueeze = Mathf.Lerp(_currentSqueeze, 1.0f, Time.deltaTime * 4f);
+    }
 
+    private void UpdateBonePhysicsFixed()
+    {
         if (!_isDragging)
         {
             for (int i = 0; i < edgeBones.Length; i++)
@@ -149,6 +203,32 @@ public class SlimeThrower : MonoBehaviour
 
                 Vector2 homePos = _initialOffsets[i] * _currentSqueeze;
                 ApplyIdleBoneSpring(boneRb, homePos, !_isFlying);
+            }
+        }
+        else
+        {
+            // Visually stretch rear bones toward the drag direction while holding front bones near home
+            Vector2 pullDirWorld = _currentDragDelta.sqrMagnitude > 0.0001f ? _currentDragDelta.normalized : Vector2.zero;
+            Vector2 pullOffsetLocal = transform.InverseTransformVector(
+                Vector2.ClampMagnitude(_currentDragDelta * 0.35f, maxBoneDrift));
+
+            for (int i = 0; i < edgeBones.Length; i++)
+            {
+                Rigidbody2D boneRb = _edgeRBs[i];
+                if (boneRb == null) continue;
+
+                Vector2 homeLocal = _initialOffsets[i] * _currentSqueeze;
+                bool isPulledBone = false;
+
+                if (pullDirWorld != Vector2.zero && _initialOffsets[i].sqrMagnitude > 0.0001f)
+                {
+                    Vector2 boneDirWorld = transform.TransformDirection(_initialOffsets[i]).normalized;
+                    float angle = Vector2.Angle(boneDirWorld, pullDirWorld);
+                    isPulledBone = angle <= dragAngleThreshold;
+                }
+
+                Vector2 targetLocal = isPulledBone ? (homeLocal + pullOffsetLocal) : homeLocal;
+                ApplyBoneSpringToLocalTarget(boneRb, targetLocal, isPulledBone);
             }
         }
     }
@@ -170,18 +250,18 @@ public class SlimeThrower : MonoBehaviour
         boneRb.AddForce(force, ForceMode2D.Force);
 
         if (stronglyDamp)
-            boneRb.linearVelocity *= 0.9f;
+            boneRb.linearVelocity *= Mathf.Pow(0.9f, Time.fixedDeltaTime * 60f);
     }
 
     private void UpdateDragging()
     {
-        Vector2 delta = GetDragDeltaWorldLike();
+        _currentDragDelta = GetDragDeltaWorldLike();
 
-        Vector2 launchDirWorld = delta.sqrMagnitude > 0.0001f ? (-delta).normalized : Vector2.zero;
+        Vector2 launchDirWorld = _currentDragDelta.sqrMagnitude > 0.0001f ? (-_currentDragDelta).normalized : Vector2.zero;
 
         if (trajectoryLine != null)
-            DrawTrajectory(delta.sqrMagnitude > 0.0001f
-                ? launchDirWorld * (delta.magnitude * launchForce)
+            DrawTrajectory(_currentDragDelta.sqrMagnitude > 0.0001f
+                ? launchDirWorld * (_currentDragDelta.magnitude * launchForce)
                 : Vector2.zero);
     }
 
@@ -206,44 +286,53 @@ public class SlimeThrower : MonoBehaviour
 
     private void Launch()
     {
-        PlayerStats stats = GetComponent<PlayerStats>();
+        Vector2 delta = GetDragDeltaWorldLike();
 
-        if (stats != null && !stats.ConsumeJumpPower(jumpPowerCost))
+        // Cancel cleanly without spending jump power if the player barely dragged
+        if (delta.sqrMagnitude < 0.01f)
+        {
+            CancelDragging();
+            return;
+        }
+
+        if (_stats != null && !_stats.ConsumeJumpPower(jumpPowerCost))
         {
             Debug.Log("Not enough power to jump!");
-            _isDragging = false;
-            if (trajectoryLine != null) trajectoryLine.enabled = false;
+            CancelDragging();
             return;
         }
 
         _isDragging = false;
+        _currentDragDelta = Vector2.zero;
 
-        Vector2 delta = GetDragDeltaWorldLike();
         Vector2 launchVel = -delta * launchForce;
 
         if (_wallLayer != -1) Physics2D.IgnoreLayerCollision(_playerLayer, _wallLayer, false);
         ToggleColliders(true);
 
-        _rb.isKinematic = false;
+        _rb.bodyType = RigidbodyType2D.Dynamic;
         _rb.linearVelocity = launchVel;
         _rb.angularVelocity = 0f;
 
         for (int i = 0; i < edgeBones.Length; i++)
         {
-            _edgeRBs[i].isKinematic = false;
+            if (_edgeRBs[i] == null) continue;
+            _edgeRBs[i].bodyType = RigidbodyType2D.Dynamic;
             _edgeRBs[i].linearVelocity = launchVel;
             _edgeRBs[i].MovePosition(transform.TransformPoint(_initialOffsets[i]));
         }
 
         _isFlying = true;
+        canMoveWASD = false;
         launchGraceTimer = 0.5f;
         activeShadows.Clear();
+        ExitShadowColliderMode();
 
         if (trajectoryLine != null) trajectoryLine.enabled = false;
-        MainAudioManager.Instance.Play("RelaseSFX");
+        MainAudioManager.Instance?.Play("RelaseSFX");
     }
 
-    private void HandleWASD()
+    private void HandleWASDFixed()
     {
         if (activeShadows.Count == 0)
         {
@@ -251,35 +340,38 @@ public class SlimeThrower : MonoBehaviour
             return;
         }
 
-        float h = Input.GetAxisRaw("Horizontal"), v = Input.GetAxisRaw("Vertical");
-        Vector2 inputDir = new Vector2(h, v).normalized;
+        if (_wasdInput != Vector2.zero)
+            _rb.AddForce(_wasdInput * (wasdSpeed * 60f * Time.fixedDeltaTime), ForceMode2D.Impulse);
 
-        if (inputDir != Vector2.zero)
-            _rb.AddForce(inputDir * wasdSpeed, ForceMode2D.Impulse);
-
-        _rb.linearVelocity *= 0.75f;
+        // Frame-rate independent damping matching 0.75 per 60Hz frame
+        _rb.linearVelocity *= Mathf.Pow(0.75f, Time.fixedDeltaTime * 60f);
 
         bool inside = false;
         foreach (var s in activeShadows)
             if (s != null && s.OverlapPoint(_rb.position))
                 inside = true;
 
-        if (!inside && activeShadows.Count > 0)
+        if (!inside && activeShadows.Count > 0 && activeShadows[0] != null)
         {
             Collider2D nearest = activeShadows[0];
             Vector2 closest = nearest.ClosestPoint(_rb.position);
             Vector2 pushDir = (closest - _rb.position).normalized;
 
             _rb.linearVelocity = Vector2.zero;
-            _rb.AddForce(pushDir * wasdSpeed * 2f, ForceMode2D.Impulse);
+            _rb.AddForce(pushDir * (wasdSpeed * 2f), ForceMode2D.Impulse);
         }
     }
 
     private void StartDragging()
     {
+        // Prevent mid-air freeze / slingshot exploit outside shadows
+        if (_isFlying && activeShadows.Count == 0)
+            return;
+
         _isDragging = true;
         _isFlying = false;
         canMoveWASD = false;
+        _currentDragDelta = Vector2.zero;
 
         _rb.linearVelocity = Vector2.zero;
         _rb.angularVelocity = 0f;
@@ -299,36 +391,46 @@ public class SlimeThrower : MonoBehaviour
         _dragStartScreen = Input.mousePosition;
 
         if (trajectoryLine != null) trajectoryLine.enabled = true;
-        if (_wallLayer != -1) Physics2D.IgnoreLayerCollision(_playerLayer, _wallLayer, true);
-        ToggleColliders(false);
-        MainAudioManager.Instance.Play("ShootSFX");
+        MainAudioManager.Instance?.Play("ShootSFX");
+    }
 
+    private void CancelDragging()
+    {
+        _isDragging = false;
+        _currentDragDelta = Vector2.zero;
+        if (trajectoryLine != null) trajectoryLine.enabled = false;
+        if (_wallLayer != -1) Physics2D.IgnoreLayerCollision(_playerLayer, _wallLayer, false);
+        ToggleColliders(true);
     }
 
     private Vector2 GetDragDeltaWorldLike()
     {
+        Camera cam = Camera.main;
+        if (cam == null) return Vector2.zero;
+
         Vector2 currentScreen = Input.mousePosition;
         Vector2 screenDelta = currentScreen - _dragStartScreen;
 
-        Camera cam = Camera.main;
-        Vector3 a = cam.ScreenToWorldPoint(new Vector3(0f, 0f,
-            Mathf.Abs(cam.transform.position.z - transform.position.z)));
-        Vector3 b = cam.ScreenToWorldPoint(new Vector3(screenDelta.x, screenDelta.y,
-            Mathf.Abs(cam.transform.position.z - transform.position.z)));
+        float zDist = Mathf.Abs(cam.transform.position.z - transform.position.z);
+        Vector3 a = cam.ScreenToWorldPoint(new Vector3(0f, 0f, zDist));
+        Vector3 b = cam.ScreenToWorldPoint(new Vector3(screenDelta.x, screenDelta.y, zDist));
 
         return Vector2.ClampMagnitude((Vector2)(b - a), maxDragDistance);
     }
 
     private Vector2 GetMouseWorldPos()
     {
+        Camera cam = Camera.main;
+        if (cam == null) return transform.position;
         Vector3 m = Input.mousePosition;
-        m.z = Mathf.Abs(Camera.main.transform.position.z - transform.position.z);
-        return Camera.main.ScreenToWorldPoint(m);
+        m.z = Mathf.Abs(cam.transform.position.z - transform.position.z);
+        return cam.ScreenToWorldPoint(m);
     }
 
     private void ToggleColliders(bool s)
     {
-        GetComponent<Collider2D>().enabled = s;
+        Collider2D col = GetComponent<Collider2D>();
+        if (col != null) col.enabled = s;
     }
 
     void OnCollisionEnter2D(Collision2D col)
@@ -336,16 +438,17 @@ public class SlimeThrower : MonoBehaviour
         if (_isFlying) bounceGraceTimer = 0.25f;
     }
 
-    private void UpdateFlight()
+    private void UpdateFlightFixed()
     {
-        _rb.linearVelocity *= (1f - Time.deltaTime * airDrag);
+        // Frame-rate independent exponential air drag
+        _rb.linearVelocity *= Mathf.Exp(-airDrag * Time.fixedDeltaTime);
         if (_rb.linearVelocity.magnitude <= 2f)
             _isFlying = false;
     }
 
     public void AddShadow(Collider2D c)
     {
-        if (!activeShadows.Contains(c)) activeShadows.Add(c);
+        if (c != null && !activeShadows.Contains(c)) activeShadows.Add(c);
     }
 
     public void RemoveShadow(Collider2D c)
@@ -357,10 +460,13 @@ public class SlimeThrower : MonoBehaviour
     {
         trajectoryLine.positionCount = trajectoryPoints;
         Vector2 p = transform.position;
+        Vector2 stepVel = vel;
+        float dragDecay = Mathf.Exp(-airDrag * trajectoryTimeStep);
         for (int i = 0; i < trajectoryPoints; i++)
         {
             trajectoryLine.SetPosition(i, new Vector3(p.x, p.y, transform.position.z));
-            p += vel * trajectoryTimeStep;
+            p += stepVel * trajectoryTimeStep;
+            stepVel *= dragDecay;
         }
     }
 
@@ -368,6 +474,8 @@ public class SlimeThrower : MonoBehaviour
     {
         // Update the visual ratio so it seamlessly transitions back later
         _currentSqueeze = squeezeRatio;
+        float dt = Time.inFixedTimeStep ? Time.fixedDeltaTime : Time.deltaTime;
+        float t = 1f - Mathf.Exp(-tuckSpeed * dt);
 
         for (int i = 0; i < edgeBones.Length; i++)
         {
@@ -375,22 +483,34 @@ public class SlimeThrower : MonoBehaviour
 
             // 1. Kill residual velocity so the spring physics don't fight the suction
             _edgeRBs[i].linearVelocity =
-                Vector2.Lerp(_edgeRBs[i].linearVelocity, Vector2.zero, Time.deltaTime * tuckSpeed);
+                Vector2.Lerp(_edgeRBs[i].linearVelocity, Vector2.zero, t);
 
             // 2. Calculate the tightly squeezed target position
             Vector2 targetWorld = transform.TransformPoint(_initialOffsets[i] * squeezeRatio);
 
             // 3. Forcefully move the bone towards the squeezed position
-            _edgeRBs[i].MovePosition(Vector2.Lerp(_edgeRBs[i].position, targetWorld, Time.deltaTime * tuckSpeed));
+            _edgeRBs[i].MovePosition(Vector2.Lerp(_edgeRBs[i].position, targetWorld, t));
         }
     }
-    
+
     public void ResetPhysicsState()
     {
-        // 1. Reset the flight state so the physics logic doesn't think it's mid-air
+        // 1. Reset flight, drag, and shadow states
         _isFlying = false;
+        _isDragging = false;
+        _currentDragDelta = Vector2.zero;
+        _wasdInput = Vector2.zero;
+        canMoveWASD = false;
         launchGraceTimer = 0f;
         bounceGraceTimer = 0f;
+        _currentSqueeze = 1.0f;
+        _currentAlpha = normalAlpha;
+        activeShadows.Clear();
+        ExitShadowColliderMode();
+
+        if (trajectoryLine != null) trajectoryLine.enabled = false;
+        if (_wallLayer != -1) Physics2D.IgnoreLayerCollision(_playerLayer, _wallLayer, false);
+        ToggleColliders(true);
 
         // 2. Clear Bone 9 (The Eye)
         _rb.linearVelocity = Vector2.zero;

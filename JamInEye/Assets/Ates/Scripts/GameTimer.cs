@@ -40,7 +40,16 @@ public class GameTimer : MonoBehaviour
 
     void Start()
     {
-        StartTimer();
+        string activeName = SceneManager.GetActiveScene().name;
+        if (activeName == "MainMenu" || activeName == "Final" || activeName == "Victory")
+        {
+            _isRunning = false;
+            UpdateTimerUI();
+        }
+        else
+        {
+            StartTimer();
+        }
     }
 
     public void StartTimer()
@@ -137,6 +146,22 @@ public class GameTimer : MonoBehaviour
 
     void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
+        // Pause & reset on MainMenu; stop on victory/final screens
+        if (scene.name == "MainMenu")
+        {
+            _timeRemaining = totalTime;
+            _isRunning = false;
+            _gameOver = false;
+            UpdateTimerUI();
+            return;
+        }
+
+        if (scene.name == "Final" || scene.name == "Victory")
+        {
+            StopTimer();
+            return;
+        }
+
         // Don't resume if final level was completed and timer was stopped
         if (scene.name == finalSceneName && !_isRunning) return;
 

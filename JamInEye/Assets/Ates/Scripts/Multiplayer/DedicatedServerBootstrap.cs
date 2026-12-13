@@ -1,0 +1,155 @@
+using System;
+using System.Net;
+using System.Net.Sockets;
+using FishNet;
+using FishNet.Connection;
+using FishNet.Managing;
+using FishNet.Transporting;
+using UnityEngine;
+
+/// <summary>
+/// Part A (Dedicated Server) bootstrap.
+/// Automatically starts the server in headless/dedicated server builds or when launched with -server,
+/// without spawning any local player on the server.
+/// </summary>
+public class DedicatedServerBootstrap : MonoBehaviour
+{
+    [Header("Dedicated Server Settings")]
+    public ushort defaultPort = 7770;
+    public bool autoStartInBatchModeOrServer = true;
+
+    private NetworkManager _nm;
+
+    private void Awake()
+    {
+        Application.runInBackground = true;
+#if UNITY_IOS || UNITY_ANDROID
+        Application.targetFrameRate = 60;
+#endif
+    }
+
+    private void Start()
+    {
+        _nm = InstanceFinder.NetworkManager;
+        if (_nm == null)
+        {
+            Debug.LogError("[DedicatedServer] NetworkManager not found!");
+            return;
+        }
+
+        _nm.ServerManager.OnServerConnectionState += OnServerState;
+        _nm.ServerManager.OnRemoteConnectionState += OnRemoteState;
+        _nm.ClientManager.OnClientConnectionState += OnClientState;
+
+        ushort port = ReadPortFromArgs(defaultPort);
+        if (_nm.TransportManager != null && _nm.TransportManager.Transport != null)
+        {
+            _nm.TransportManager.Transport.SetPort(port);
+        }
+
+        if (autoStartInBatchModeOrServer && ShouldAutoStartDedicatedServer())
+        {
+            Debug.Log($"[DedicatedServer] Auto-starting dedicated server on {GetLocalIPv4()}:{port}...");
+            _nm.ServerManager.StartConnection();
+        }
+    }
+
+    private void OnDestroy()
+    {
+        if (_nm == null) return;
+        if (_nm.ServerManager != null)
+        {
+            _nm.ServerManager.OnServerConnectionState -= OnServerState;
+            _nm.ServerManager.OnRemoteConnectionState -= OnRemoteState;
+        }
+        if (_nm.ClientManager != null)
+        {
+            _nm.ClientManager.OnClientConnectionState -= OnClientState;
+        }
+    }
+
+    private void OnServerState(ServerConnectionStateArgs args)
+    {
+        ushort port = _nm.TransportManager != null && _nm.TransportManager.Transport != null
+            ? _nm.TransportManager.Transport.GetPort()
+            : defaultPort;
+        Debug.Log($"[DedicatedServer] Server state: {args.ConnectionState} (LAN IP: {GetLocalIPv4()}:{port})");
+    }
+
+    private void OnRemoteState(NetworkConnection conn, RemoteConnectionStateArgs args)
+    {
+        int count = _nm.ServerManager.Clients.Count;
+        Debug.Log($"[DedicatedServer] Client {conn.ClientId} {args.ConnectionState}. Connected clients: {count}");
+    }
+
+    private void OnClientState(ClientConnectionStateArgs args)
+    {
+        Debug.Log($"[Client] Connection state: {args.ConnectionState}");
+    }
+
+    public static bool ShouldAutoStartDedicatedServer()
+    {
+#if UNITY_SERVER
+        return true;
+#else
+        if (Application.isBatchMode)
+            return true;
+
+        string[] args = Environment.GetCommandLineArgs();
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (string.Equals(args[i], "-server", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(args[i], "--server", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+#endif
+    }
+
+    private static ushort ReadPortFromArgs(ushort fallback)
+    {
+        string[] args = Environment.GetCommandLineArgs();
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            if (string.Equals(args[i], "-port", StringComparison.OrdinalIgnoreCase) &&
+                ushort.TryParse(args[i + 1], out ushort parsed))
+            {
+                return parsed;
+            }
+        }
+        return fallback;
+    }
+
+    public static string GetLocalIPv4()
+    {
+        try
+        {
+            using Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, 0);
+            socket.Connect("8.8.8.8", 65530);
+            if (socket.LocalEndPoint is IPEndPoint endPoint)
+                return endPoint.Address.ToString();
+        }
+        catch
+        {
+            // Fallback to DNS host lookup
+        }
+
+        try
+        {
+            IPHostEntry host = Dns.GetHostEntry(Dns.GetHostName());
+            foreach (IPAddress ip in host.AddressList)
+            {
+                if (ip.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ip))
+                    return ip.ToString();
+            }
+        }
+        catch
+        {
+            // Ignore
+        }
+
+        return "127.0.0.1";
+    }
+}

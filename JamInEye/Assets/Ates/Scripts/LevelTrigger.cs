@@ -8,7 +8,7 @@ public class LevelTrigger : MonoBehaviour
     public string nextSceneName;
     public float fadeDuration = 0.5f;
     public bool isFinalLevel = false;
-    public string victorySceneName = "Victory"; 
+    public string victorySceneName = "Final";
 
     private bool _triggered = false;
 
@@ -22,28 +22,34 @@ public class LevelTrigger : MonoBehaviour
     IEnumerator TransitionRoutine()
     {
         // 1. Fade to black
-        yield return FadeManager.Instance.FadeOut(fadeDuration).WaitForCompletion();
+        if (FadeManager.Instance != null)
+            yield return FadeManager.Instance.FadeOut(fadeDuration).WaitForCompletion();
 
         // 2. Victory Check
         if (isFinalLevel)
         {
-            // Stop the game timer
             if (GameTimer.Instance != null) GameTimer.Instance.StopTimer();
-            
-            // Optional: Play a specific Victory SFX
-            MainAudioManager.Instance.Play("LevelChangeSFX"); 
 
-            // Load the Victory Scene
-            SceneManager.LoadScene(victorySceneName);
-            
-            // We stop here. FadeManager will automatically FadeIn in the new scene.
-            yield break; 
+            MainAudioManager.Instance?.Play("LevelChangeSFX");
+
+            LoadOrActivateScene(victorySceneName);
+            yield break;
         }
 
-        // 3. Load next scene 
-        // (The moment this runs, this script is destroyed, but that's okay now!)
-        MainAudioManager.Instance.Play("LevelChangeSFX");
+        // 3. Load or activate preloaded next scene
+        MainAudioManager.Instance?.Play("LevelChangeSFX");
+        LoadOrActivateScene(nextSceneName);
+    }
 
-        SceneManager.LoadScene(nextSceneName);
+    private void LoadOrActivateScene(string targetScene)
+    {
+        LevelPreloader preloader = FindFirstObjectByType<LevelPreloader>();
+        if (preloader != null && preloader.nextSceneName == targetScene && preloader.AsyncOperation != null)
+        {
+            preloader.AsyncOperation.allowSceneActivation = true;
+            return;
+        }
+
+        SceneManager.LoadScene(targetScene);
     }
 }

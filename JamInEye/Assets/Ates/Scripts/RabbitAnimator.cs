@@ -43,11 +43,21 @@ public class RabbitAnimator : MonoBehaviour
     {
         _mover = GetComponent<WaypointMover>();
         _baseScale = transform.localScale;
-    
+
         SetupBouncePivot();
-    
-        _mover.OnDirectionChanged += HandleDirectionChanged;
-        StartHorizontalBounce();
+
+        if (_mover != null)
+        {
+            _mover.OnDirectionChanged += HandleDirectionChanged;
+            if (_mover.IsHorizontal)
+                StartHorizontalBounce();
+            else
+                StartTopDownPulse();
+        }
+        else
+        {
+            StartHorizontalBounce();
+        }
     }
 
     void OnDestroy()
@@ -61,16 +71,21 @@ public class RabbitAnimator : MonoBehaviour
 
     void SetupBouncePivot()
     {
-        // Create a pivot between root and sprite
-        // Root → BouncePivot → SpritePivot (created by WaypointMover) → SpriteRenderer
+        if (spriteRenderer == null || _bouncepivot != null) return;
+
+        // Insert BouncePivot between sprite's current parent (Root or ShakePivot) and sprite
+        // so both WaypointMover's ShakePivot and RabbitAnimator's BouncePivot coexist cleanly.
+        Transform originalParent = spriteRenderer.transform.parent != null
+            ? spriteRenderer.transform.parent
+            : transform;
+
         _bouncepivot = new GameObject("BouncePivot");
-        _bouncepivot.transform.SetParent(transform);
-        _bouncepivot.transform.localPosition = Vector3.zero;
+        _bouncepivot.transform.SetParent(originalParent, false);
+        _bouncepivot.transform.localPosition = spriteRenderer.transform.localPosition;
         _bouncepivot.transform.localRotation = Quaternion.identity;
         _bouncepivot.transform.localScale = Vector3.one;
 
-        // Re-parent sprite under bounce pivot
-        spriteRenderer.transform.SetParent(_bouncepivot.transform);
+        spriteRenderer.transform.SetParent(_bouncepivot.transform, false);
         spriteRenderer.transform.localPosition = Vector3.zero;
 
         _baseSpriteScale = spriteRenderer.transform.localScale;

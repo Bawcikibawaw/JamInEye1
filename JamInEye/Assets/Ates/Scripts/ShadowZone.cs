@@ -8,7 +8,7 @@ public class ShadowZone : MonoBehaviour
 
     [Header("Alignment")]
     [Tooltip("Optional: Assign a child object to define the exact center point. If empty, uses the collider's center.")]
-    public Transform customAlignmentPoint; // <-- Added this
+    public Transform customAlignmentPoint;
 
     private Collider2D _zoneCollider;
 
@@ -18,6 +18,7 @@ public class ShadowZone : MonoBehaviour
     {
         SlimeThrower player = other.GetComponent<SlimeThrower>();
         if (player == null) return;
+        if (player.launchGraceTimer > 0f) return;
 
         player.AddShadow(_zoneCollider);
         player.EnterShadowColliderMode();
@@ -28,10 +29,11 @@ public class ShadowZone : MonoBehaviour
         SlimeThrower player = other.GetComponent<SlimeThrower>();
         if (player == null) return;
 
-        // Fallback in case Enter was missed due to collider being disabled during drag
-        player.AddShadow(_zoneCollider);
+        if (player.launchGraceTimer > 0f) return;
 
-        if (player.launchGraceTimer > 0) return;
+        // Fallback in case Enter was missed due to launch grace or spawn overlap
+        player.AddShadow(_zoneCollider);
+        player.EnterShadowColliderMode();
 
         if (player.IsDragging)
         {
@@ -43,31 +45,27 @@ public class ShadowZone : MonoBehaviour
 
         Rigidbody2D rb = player.GetComponent<Rigidbody2D>();
         float speed = rb.linearVelocity.magnitude;
+        float dt = Time.fixedDeltaTime;
 
         if (speed > player.stopThreshold)
         {
             rb.linearVelocity = Vector2.MoveTowards(
                 rb.linearVelocity,
                 Vector2.zero,
-                Time.deltaTime * shadowBrakingForce
+                dt * shadowBrakingForce
             );
         }
         else if (_zoneCollider.OverlapPoint(player.transform.position))
         {
-            Vector2 targetXY;
-            if (customAlignmentPoint != null)
-            {
-                targetXY = customAlignmentPoint.position;
-            }
-            else
-            {
-                targetXY = _zoneCollider.bounds.center;
-            }
+            Vector2 targetXY = customAlignmentPoint != null
+                ? (Vector2)customAlignmentPoint.position
+                : (Vector2)_zoneCollider.bounds.center;
 
-            // Move the central body
-            rb.MovePosition(Vector2.Lerp(rb.position, targetXY, Time.deltaTime * suctionSpeed));
+            // Frame-rate independent smooth suction inside FixedUpdate physics step
+            float t = 1f - Mathf.Exp(-suctionSpeed * dt);
+            rb.MovePosition(Vector2.Lerp(rb.position, targetXY, t));
 
-            // NEW: Aggressively tuck the bones in (0.3f ratio) slightly faster than the body moves
+            // Aggressively tuck the bones in (0.3f ratio) slightly faster than the body moves
             player.ForceBonesToSqueeze(0.3f, suctionSpeed * 1.5f);
 
             if (Vector2.Distance(rb.position, targetXY) < 0.15f && AreAllBonesInside(player))

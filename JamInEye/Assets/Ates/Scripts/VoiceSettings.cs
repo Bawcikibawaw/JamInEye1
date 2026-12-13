@@ -27,16 +27,16 @@ public class VoiceSettings : MonoBehaviour
 
     public void SetMusicVolume()
     {
-        float volume = musicSlider.value;
-        myMixer.SetFloat("MusicVolume", Mathf.Log10(volume) *20);
-        PlayerPrefs.SetFloat("MusicVolume", volume);
+        float volume = Mathf.Clamp(musicSlider.value, 0.0001f, 1f);
+        myMixer.SetFloat("MusicVolume", Mathf.Log10(volume) * 20f);
+        PlayerPrefs.SetFloat("MusicVolume", musicSlider.value);
     }
-    
+
     public void SetSFXVolume()
     {
-        float volume = sfxSlider.value;
-        myMixer.SetFloat("SFXVolume", Mathf.Log10(volume) *20);
-        PlayerPrefs.SetFloat("SFXVolume", volume);
+        float volume = Mathf.Clamp(sfxSlider.value, 0.0001f, 1f);
+        myMixer.SetFloat("SFXVolume", Mathf.Log10(volume) * 20f);
+        PlayerPrefs.SetFloat("SFXVolume", sfxSlider.value);
     }
 
     private void LoadVolume()

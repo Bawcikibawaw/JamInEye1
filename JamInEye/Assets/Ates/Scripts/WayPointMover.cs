@@ -27,9 +27,10 @@ public class WaypointMover : MonoBehaviour
     private Tween _shakeTween;
     private bool _lastIsHorizontal = true;
 
-    // Shake pivot — created at runtime, sprite becomes its child
+    // Shake pivot — created at runtime, inserted above sprite without breaking other pivots
     private GameObject _shakePivot;
-    
+
+    public bool IsHorizontal => _lastIsHorizontal;
     public event System.Action<bool> OnDirectionChanged; // true = horizontal
     
 
@@ -60,20 +61,26 @@ public class WaypointMover : MonoBehaviour
 
     void SetupShakePivot()
     {
-        // Create a pivot child that sits at local zero
+        if (spriteRenderer == null || _shakePivot != null) return;
+
+        // Insert pivot between current parent (Root or BouncePivot) and sprite
+        Transform originalParent = spriteRenderer.transform.parent != null
+            ? spriteRenderer.transform.parent
+            : transform;
+
         _shakePivot = new GameObject("ShakePivot");
-        _shakePivot.transform.SetParent(transform);
-        _shakePivot.transform.localPosition = Vector3.zero;
+        _shakePivot.transform.SetParent(originalParent, false);
+        _shakePivot.transform.localPosition = spriteRenderer.transform.localPosition;
         _shakePivot.transform.localRotation = Quaternion.identity;
         _shakePivot.transform.localScale = Vector3.one;
 
-        // Re-parent sprite under shake pivot
-        spriteRenderer.transform.SetParent(_shakePivot.transform);
+        spriteRenderer.transform.SetParent(_shakePivot.transform, false);
         spriteRenderer.transform.localPosition = Vector3.zero;
     }
 
     void StartShake()
     {
+        if (_shakePivot == null) return;
         _shakeTween?.Kill();
 
         // Reset pivot position before starting new shake

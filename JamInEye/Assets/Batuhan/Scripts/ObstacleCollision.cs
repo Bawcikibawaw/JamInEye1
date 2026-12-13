@@ -1,26 +1,22 @@
-using Unity.VisualScripting;
 using UnityEngine;
 
 public class ObstacleCollision : MonoBehaviour
 {
     private void OnCollisionEnter2D(Collision2D collision)
     {
-        //Dark
-        if (collision.gameObject.tag == "Player")
+        // Dark solid obstacle bounce
+        if (collision.gameObject.CompareTag("Player"))
         {
-            MainAudioManager.Instance.Play("BrightHit");
-
+            MainAudioManager.Instance?.Play("DarkHit");
         }
     }
 
     private void OnTriggerEnter2D(Collider2D collision)
     {
-        //Bright
-        if (collision.gameObject.tag == "Player")
+        // Bright lethal trigger obstacle
+        if (collision.gameObject.CompareTag("Player"))
         {
-            MainAudioManager.Instance.Play("DarkHit");
-
-
+            MainAudioManager.Instance?.Play("BrightHit");
         }
     }
 }

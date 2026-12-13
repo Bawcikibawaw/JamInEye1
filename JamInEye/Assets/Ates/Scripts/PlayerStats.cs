@@ -52,6 +52,17 @@ public class PlayerStats : MonoBehaviour
     void Update()
     {
         if (_isDead) return;
+        if (PauseMenu.IsPaused || Time.timeScale <= 0f || (FadeManager.Instance != null && FadeManager.Instance.IsFading))
+            return;
+
+        if (_mover == null) return;
+
+        // Clean up any null shadow references
+        for (int i = _mover.activeShadows.Count - 1; i >= 0; i--)
+        {
+            if (_mover.activeShadows[i] == null)
+                _mover.activeShadows.RemoveAt(i);
+        }
 
         bool inShadow = _mover.activeShadows.Count > 0;
 
@@ -141,28 +152,30 @@ public class PlayerStats : MonoBehaviour
         if (eyeRenderer != null) eyeRenderer.color = Color.black;
 
 
-        MainAudioManager.Instance.Play("PlayerDeadSFX");
+        MainAudioManager.Instance?.Play("PlayerDeadSFX");
         StartCoroutine(DieRoutine());
     }
 
     private IEnumerator DieRoutine()
     {
         // 1. Fade out using the Global Manager
-        yield return FadeManager.Instance.FadeOut(0.4f).WaitForCompletion();
+        if (FadeManager.Instance != null)
+            yield return FadeManager.Instance.FadeOut(0.4f).WaitForCompletion();
 
-        // 2. The 3-second "Death Delay" happens while screen is black
-        yield return new WaitForSecondsRealtime(2.0f); 
+        // 2. The death delay happens while screen is black
+        yield return new WaitForSecondsRealtime(2.0f);
 
         // 3. Teleport and Reset Physics
-        _transform.position = _parentTransform.position;
+        if (_parentTransform != null)
+            _transform.position = _parentTransform.position;
         Respawn();
 
         // 4. Wait for physics to settle
         yield return new WaitForSecondsRealtime(0.2f);
 
         // 5. Fade back in
-        FadeManager.Instance.FadeIn(0.4f);
-
+        if (FadeManager.Instance != null)
+            FadeManager.Instance.FadeIn(0.4f);
     }
 
     private void Respawn()
@@ -185,6 +198,7 @@ public class PlayerStats : MonoBehaviour
 
     void OnTriggerEnter2D(Collider2D other)
     {
+        if (_isDead) return;
         if (other.gameObject.layer == LayerMask.NameToLayer("BrightObs"))
             Die("Beyaz");
     }

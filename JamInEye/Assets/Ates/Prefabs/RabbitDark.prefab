@@ -10,7 +10,7 @@ GameObject:
   m_Component:
   - component: {fileID: 908220966388962602}
   - component: {fileID: 7679566264745659905}
-  m_Layer: 10
+  m_Layer: 11
   m_Name: Sprite
   m_TagString: Untagged
   m_Icon: {fileID: 0}
@@ -97,7 +97,7 @@ GameObject:
   m_Component:
   - component: {fileID: 1275493249028456213}
   - component: {fileID: 9171148415653546831}
-  m_Layer: 10
+  m_Layer: 11
   m_Name: ColliderChild
   m_TagString: Untagged
   m_Icon: {fileID: 0}
@@ -176,7 +176,7 @@ GameObject:
   - component: {fileID: 491645936609038763}
   - component: {fileID: 6097396973385183211}
   - component: {fileID: 4889306405984266737}
-  m_Layer: 10
+  m_Layer: 11
   m_Name: RabbitDark
   m_TagString: Untagged
   m_Icon: {fileID: 0}
