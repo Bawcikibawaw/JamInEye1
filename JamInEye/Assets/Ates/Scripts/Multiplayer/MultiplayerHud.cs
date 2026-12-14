@@ -16,7 +16,7 @@ using UnityEngine;
 public class MultiplayerHud : MonoBehaviour
 {
     [Header("Mode")]
-    public bool allowListenHostButton = false; // False on Dedicated branch; True on Listen branch
+    public bool allowListenHostButton = true; // True on Listen branch; False on Dedicated branch
     public bool showTouchJoystickOnDesktop = false;
 
     private string _address = "127.0.0.1";
@@ -24,10 +24,17 @@ public class MultiplayerHud : MonoBehaviour
     private bool _useBayouTcp;
     private bool _showCheatsDrawer;
 
+    // Unity Relay Join Code state (Part B Listen Server +5 Bonus)
+    private string _joinCodeInput = "";
+    private string _activeJoinCode = "";
+    private bool _relayBusy;
+    private string _relayStatus = "";
+
     private NetworkManager _boundNm;
     private LocalConnectionState _clientState = LocalConnectionState.Stopped;
     private LocalConnectionState _serverState = LocalConnectionState.Stopped;
     private bool _userCancelledConnect;
+    private bool _showHostLeftPopup;
 
     // Flash banner state
     private string _flashText = "";
@@ -100,7 +107,9 @@ public class MultiplayerHud : MonoBehaviour
         if (args.ConnectionState == LocalConnectionState.Started)
         {
             _userCancelledConnect = false;
-            HandleBanner($"Connected to {_address}:{_port}!", Color.green);
+            _showHostLeftPopup = false;
+            bool isHost = _boundNm != null && _boundNm.ServerManager.Started;
+            HandleBanner(isHost ? $"Listen Host started on port {_port}!" : $"Connected to {_address}:{_port}!", Color.green);
         }
         else if (args.ConnectionState == LocalConnectionState.Stopped)
         {
@@ -115,7 +124,15 @@ public class MultiplayerHud : MonoBehaviour
             }
             else if (prev == LocalConnectionState.Started)
             {
-                HandleBanner(allowListenHostButton ? "HOST LEFT — Disconnected from match" : "Disconnected from server", new Color(1f, 0.45f, 0.25f));
+                if (allowListenHostButton && (_boundNm == null || !_boundNm.ServerManager.Started))
+                {
+                    _showHostLeftPopup = true;
+                    HandleBanner("HOST LEFT — MATCH ENDED!", new Color(1f, 0.3f, 0.2f));
+                }
+                else
+                {
+                    HandleBanner("Disconnected from server", new Color(1f, 0.45f, 0.25f));
+                }
             }
         }
     }
@@ -123,6 +140,55 @@ public class MultiplayerHud : MonoBehaviour
     private void HandleServerConnectionState(ServerConnectionStateArgs args)
     {
         _serverState = args.ConnectionState;
+    }
+
+    private async void BeginRelayHostAsync(NetworkManager nm)
+    {
+        if (_relayBusy) return;
+        _relayBusy = true;
+        _relayStatus = "Creating Relay Room...";
+        _userCancelledConnect = false;
+        _showHostLeftPopup = false;
+        _activeJoinCode = "";
+
+        string code = await RelayLink.StartHostViaRelayAsync(nm, 4);
+        _relayBusy = false;
+
+        if (!string.IsNullOrEmpty(code))
+        {
+            _activeJoinCode = code;
+            _relayStatus = "";
+            GUIUtility.systemCopyBuffer = code;
+            HandleBanner($"RELAY HOST READY! Join Code: {code} (copied!)", Color.green);
+        }
+        else
+        {
+            _relayStatus = $"Relay Error: {RelayLink.LastError}";
+            HandleBanner(_relayStatus, new Color(1f, 0.35f, 0.35f));
+        }
+    }
+
+    private async void BeginRelayJoinAsync(NetworkManager nm, string code)
+    {
+        if (_relayBusy) return;
+        _relayBusy = true;
+        _relayStatus = $"Joining Relay ({code.Trim().ToUpperInvariant()})...";
+        _userCancelledConnect = false;
+        _showHostLeftPopup = false;
+
+        bool ok = await RelayLink.JoinViaRelayAsync(nm, code);
+        _relayBusy = false;
+
+        if (ok)
+        {
+            _relayStatus = "";
+            HandleBanner($"Connecting via Relay ({code.Trim().ToUpperInvariant()})...", Color.cyan);
+        }
+        else
+        {
+            _relayStatus = $"Relay Join Failed: {RelayLink.LastError}";
+            HandleBanner(_relayStatus, new Color(1f, 0.35f, 0.35f));
+        }
     }
 
     private void OnDestroy()
@@ -278,10 +344,16 @@ public class MultiplayerHud : MonoBehaviour
             : "[OFFLINE]";
         GUILayout.Label($"JamInEye MP ({archLabel}) {stateTag}", _boldLabelStyle);
 
-        if (clientConnecting && !serverStarted)
+        if (_relayBusy)
         {
-            string modeLabel = _useBayouTcp ? "TCP/WS (Bayou)" : "UDP (Tugboat)";
-            GUILayout.Label($"Connecting to {_address}:{_port} via {modeLabel}...", _boldLabelStyle);
+            GUILayout.Label(_relayStatus, _boldLabelStyle);
+        }
+        else if (clientConnecting && !serverStarted)
+        {
+            string modeLabel = !string.IsNullOrEmpty(_joinCodeInput) && allowListenHostButton
+                ? "Unity Relay"
+                : (_useBayouTcp ? "TCP/WS (Bayou)" : "UDP (Tugboat)");
+            GUILayout.Label($"Connecting via {modeLabel}...", _boldLabelStyle);
             if (GUILayout.Button("Cancel Connection", _buttonStyle, GUILayout.Height(32f * uiScale)))
             {
                 _userCancelledConnect = true;
@@ -291,6 +363,34 @@ public class MultiplayerHud : MonoBehaviour
         }
         else if (!serverStarted && !clientStarted)
         {
+            float btnH = 34f * uiScale;
+
+            if (allowListenHostButton)
+            {
+                GUILayout.Label("Online (Unity Relay — Different Wi-Fi):", _boldLabelStyle);
+                if (GUILayout.Button("Host via Relay (Get Join Code)", _buttonStyle, GUILayout.Height(btnH)))
+                {
+                    BeginRelayHostAsync(nm);
+                }
+
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Code:", _labelStyle, GUILayout.Width(44f * uiScale));
+                _joinCodeInput = GUILayout.TextField(_joinCodeInput, _textFieldStyle, GUILayout.Width(110f * uiScale));
+                if (GUILayout.Button("Join Relay", _buttonStyle, GUILayout.Height(28f * uiScale)))
+                {
+                    BeginRelayJoinAsync(nm, _joinCodeInput);
+                }
+                GUILayout.EndHorizontal();
+
+                if (!string.IsNullOrEmpty(_relayStatus))
+                {
+                    GUILayout.Label(_relayStatus, _labelStyle);
+                }
+
+                GUILayout.Space(6f);
+                GUILayout.Label("Same Wi-Fi (Direct LAN IP):", _labelStyle);
+            }
+
             GUILayout.BeginHorizontal();
             GUILayout.Label("IP:", _labelStyle, GUILayout.Width(28f * uiScale));
             _address = GUILayout.TextField(_address, _textFieldStyle, GUILayout.Width(140f * uiScale));
@@ -299,17 +399,20 @@ public class MultiplayerHud : MonoBehaviour
             GUILayout.EndHorizontal();
 
 #if !UNITY_WEBGL || UNITY_EDITOR
-            string protoBtn = _useBayouTcp ? "Transport: TCP/WS (Bayou)" : "Transport: UDP (Tugboat)";
-            if (GUILayout.Button(protoBtn, _buttonStyle, GUILayout.Height(26f * uiScale)))
+            if (RelayLink.GetUnityTransport(nm) == null)
             {
-                _useBayouTcp = !_useBayouTcp;
-                PlayerPrefs.SetInt("JamInEye_UseBayouTcp", _useBayouTcp ? 1 : 0);
-                PlayerPrefs.Save();
+                string protoBtn = _useBayouTcp ? "Transport: TCP/WS (Bayou)" : "Transport: UDP (Tugboat)";
+                if (GUILayout.Button(protoBtn, _buttonStyle, GUILayout.Height(26f * uiScale)))
+                {
+                    _useBayouTcp = !_useBayouTcp;
+                    PlayerPrefs.SetInt("JamInEye_UseBayouTcp", _useBayouTcp ? 1 : 0);
+                    PlayerPrefs.Save();
+                }
             }
 #endif
 
-            float btnH = 34f * uiScale;
-            if (GUILayout.Button("Join Server (Start Client)", _buttonStyle, GUILayout.Height(btnH)))
+            string joinLabel = allowListenHostButton ? "Join LAN IP (Same Wi-Fi)" : "Join Server (Start Client)";
+            if (GUILayout.Button(joinLabel, _buttonStyle, GUILayout.Height(btnH)))
             {
                 string trimmedIp = _address.Trim();
                 _address = trimmedIp;
@@ -317,22 +420,32 @@ public class MultiplayerHud : MonoBehaviour
                 PlayerPrefs.Save();
 
                 _userCancelledConnect = false;
-                DedicatedServerBootstrap.ConfigureMultipassClientTransport(nm, _useBayouTcp);
-                nm.TransportManager.Transport.SetClientAddress(trimmedIp);
-                nm.TransportManager.Transport.SetPort(_port);
+                _showHostLeftPopup = false;
+                _activeJoinCode = "";
+                if (!RelayLink.ConfigureDirectLan(nm, trimmedIp, _port, asHost: false))
+                {
+                    DedicatedServerBootstrap.ConfigureMultipassClientTransport(nm, _useBayouTcp);
+                    nm.TransportManager.Transport.SetClientAddress(trimmedIp);
+                    nm.TransportManager.Transport.SetPort(_port);
+                }
                 nm.ClientManager.StartConnection();
-                string modeLabel = _useBayouTcp ? "TCP/WS" : "UDP";
-                HandleBanner($"Connecting to {trimmedIp}:{_port} ({modeLabel})...", Color.cyan);
+                HandleBanner($"Connecting to {trimmedIp}:{_port}...", Color.cyan);
             }
 
 #if !UNITY_WEBGL || UNITY_EDITOR
             if (allowListenHostButton)
             {
-                if (GUILayout.Button("Start Host (Server + Client)", _buttonStyle, GUILayout.Height(btnH)))
+                if (GUILayout.Button("Start LAN Host (Same Wi-Fi)", _buttonStyle, GUILayout.Height(30f * uiScale)))
                 {
-                    DedicatedServerBootstrap.ConfigureMultipassClientTransport(nm, _useBayouTcp);
-                    nm.TransportManager.Transport.SetPort(_port);
-                    nm.TransportManager.Transport.SetClientAddress("127.0.0.1");
+                    _userCancelledConnect = false;
+                    _showHostLeftPopup = false;
+                    _activeJoinCode = "";
+                    if (!RelayLink.ConfigureDirectLan(nm, "127.0.0.1", _port, asHost: true))
+                    {
+                        DedicatedServerBootstrap.ConfigureMultipassClientTransport(nm, _useBayouTcp);
+                        nm.TransportManager.Transport.SetPort(_port);
+                        nm.TransportManager.Transport.SetClientAddress("127.0.0.1");
+                    }
                     nm.ServerManager.StartConnection();
                     nm.ClientManager.StartConnection();
                 }
@@ -360,18 +473,40 @@ public class MultiplayerHud : MonoBehaviour
             }
             else if (serverStarted && clientStarted)
             {
-                GUILayout.Label($"Host LAN IP: {DedicatedServerBootstrap.GetLocalIPv4()}:{_port}", _boldLabelStyle);
-                if (GUILayout.Button("Stop Host", _buttonStyle, GUILayout.Height(30f * uiScale)))
+                if (!string.IsNullOrEmpty(_activeJoinCode))
                 {
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label($"JOIN CODE: {_activeJoinCode}", _scoreStyle);
+                    if (GUILayout.Button("Copy", _buttonStyle, GUILayout.Width(58f * uiScale), GUILayout.Height(32f * uiScale)))
+                    {
+                        GUIUtility.systemCopyBuffer = _activeJoinCode;
+                        HandleBanner($"Copied Join Code: {_activeJoinCode}", Color.green);
+                    }
+                    GUILayout.EndHorizontal();
+                }
+                else
+                {
+                    GUILayout.Label($"Host LAN IP: {DedicatedServerBootstrap.GetLocalIPv4()}:{_port}", _boldLabelStyle);
+                }
+
+                GUILayout.Label($"Players Connected: {nm.ServerManager.Clients.Count}", _labelStyle);
+                if (GUILayout.Button("Stop Host (Ends Match for Guest)", _buttonStyle, GUILayout.Height(30f * uiScale)))
+                {
+                    _userCancelledConnect = true;
+                    _activeJoinCode = "";
                     nm.ClientManager.StopConnection();
                     nm.ServerManager.StopConnection(true);
                 }
             }
             else if (clientStarted)
             {
-                GUILayout.Label($"Server: {_address}:{_port} | Orbs in arena: {NetworkSlimePlayer.All.Count}", _boldLabelStyle);
+                string hostInfo = !string.IsNullOrEmpty(_joinCodeInput) && allowListenHostButton
+                    ? $"Relay Code: {_joinCodeInput.Trim().ToUpperInvariant()}"
+                    : $"Host: {_address}:{_port}";
+                GUILayout.Label($"{hostInfo} | Orbs: {NetworkSlimePlayer.All.Count}", _boldLabelStyle);
                 if (GUILayout.Button("Disconnect", _buttonStyle, GUILayout.Height(30f * uiScale)))
                 {
+                    _userCancelledConnect = true;
                     nm.ClientManager.StopConnection();
                 }
             }
@@ -382,7 +517,8 @@ public class MultiplayerHud : MonoBehaviour
             ? LatencyTestController.Instance.GetCurrentRttMs()
             : (nm.TimeManager != null ? nm.TimeManager.RoundTripTime : 0);
         ushort tickRate = nm.TimeManager != null ? nm.TimeManager.TickRate : (ushort)0;
-        GUILayout.Label($"RTT: {rtt} ms | Tick: {tickRate} Hz", _boldLabelStyle);
+        string rttSuffix = (serverStarted && clientStarted) ? " (HOST)" : "";
+        GUILayout.Label($"RTT: {rtt} ms{rttSuffix} | Tick: {tickRate} Hz", _boldLabelStyle);
 
         if (LatencyTestController.Instance != null)
         {
@@ -485,6 +621,31 @@ public class MultiplayerHud : MonoBehaviour
                 {
                     gs.ServerRequestRematch();
                 }
+            }
+        }
+
+        // Persistent HOST LEFT modal overlay on Guest when Listen Host closes the game
+        if (_showHostLeftPopup && !serverStarted && !clientStarted)
+        {
+            float popW = Mathf.Min(500f * uiScale, safeWidth * 0.8f);
+            float popH = 145f * uiScale;
+            Rect popRect = new Rect(
+                safeLeft + (safeWidth - popW) * 0.5f,
+                safeTop + (safeHeight - popH) * 0.5f,
+                popW,
+                popH);
+
+            Color oldContent = GUI.contentColor;
+            GUI.contentColor = new Color(1f, 0.35f, 0.25f);
+            GUI.Box(popRect,
+                "HOST LEFT — MATCH ENDED!\n\nIn a Listen Server, the Host's PC is also the Server.\nClosing the Host terminates the match for all guests.",
+                _bannerStyle);
+            GUI.contentColor = oldContent;
+
+            Rect okRect = new Rect(popRect.center.x - 60f * uiScale, popRect.yMax - 40f * uiScale, 120f * uiScale, 30f * uiScale);
+            if (GUI.Button(okRect, "OK", _buttonStyle))
+            {
+                _showHostLeftPopup = false;
             }
         }
 

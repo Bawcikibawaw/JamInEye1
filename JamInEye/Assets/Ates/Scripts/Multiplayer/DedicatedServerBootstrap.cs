@@ -17,9 +17,9 @@ using UnityEngine;
 /// </summary>
 public class DedicatedServerBootstrap : MonoBehaviour
 {
-    [Header("Dedicated Server Settings")]
+    [Header("Server Settings")]
     public ushort defaultPort = 7770;
-    public bool autoStartInBatchModeOrServer = true;
+    public bool autoStartInBatchModeOrServer = false; // False on Listen branch (Host starts from HUD)
 
     private NetworkManager _nm;
 

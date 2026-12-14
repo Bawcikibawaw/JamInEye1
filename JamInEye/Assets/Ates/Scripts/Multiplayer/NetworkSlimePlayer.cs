@@ -840,22 +840,54 @@ public class NetworkSlimePlayer : NetworkBehaviour
         Vector3 target = NetworkFinishLine.Instance != null
             ? NetworkFinishLine.Instance.transform.position
             : (NetworkEclipseGoal.Instance != null ? NetworkEclipseGoal.Instance.transform.position : Vector3.zero);
-        transform.position = target; // Local direct write, no RPC!
-        EmitLocalFeedback("CHEAT [T]: Local teleport to Finish attempted!", Color.yellow);
+
+        if (IsServerInitialized)
+        {
+            // Listen Host IS the server — direct position/Rigidbody write is authoritative!
+            transform.position = target;
+            _rb.position = target;
+            _rb.linearVelocity = Vector2.zero;
+            EmitLocalFeedback("HOST AUTHORITY [T]: Teleported to Finish (Host IS the server!)", Color.magenta);
+        }
+        else
+        {
+            // Guest/Client-only — local direct write with no RPC snaps back within 1 tick!
+            transform.position = target;
+            EmitLocalFeedback("GUEST CHEAT [T] REFUSED: Local teleport snapped back by server!", Color.yellow);
+        }
     }
 
     public void TriggerCheatScoreAndGodMode()
     {
         if (!IsOwner) return;
-        CurrentHP.Value = 999f; // Local direct SyncVar write!
-        if (NetworkGameState.Instance != null)
+
+        if (IsServerInitialized)
         {
-            if (OrbRoleValue == OrbRole.Shadow)
-                NetworkGameState.Instance.ShadowScore.Value = 99;
-            else if (OrbRoleValue == OrbRole.Light)
-                NetworkGameState.Instance.LightScore.Value = 99;
+            // Listen Host IS the server — SyncVar writes propagate to ALL guests!
+            CurrentHP.Value = 999f;
+            if (NetworkGameState.Instance != null)
+            {
+                if (OrbRoleValue == OrbRole.Shadow)
+                    NetworkGameState.Instance.ShadowScore.Value = 99;
+                else if (OrbRoleValue == OrbRole.Light)
+                    NetworkGameState.Instance.LightScore.Value = 99;
+                NetworkGameState.Instance.ServerAddFeed("HOST CHEATED [G]: Score=99 & HP=999 (Host IS the server!)");
+            }
+            EmitLocalFeedback("HOST AUTHORITY [G]: Score=99 & HP=999 accepted (Host IS the server!)", Color.magenta);
         }
-        EmitLocalFeedback("CHEAT [G]: Direct Score=99 & HP=999 write attempted!", Color.yellow);
+        else
+        {
+            // Guest/Client-only — local SyncVar writes are ignored by the server!
+            CurrentHP.Value = 999f;
+            if (NetworkGameState.Instance != null)
+            {
+                if (OrbRoleValue == OrbRole.Shadow)
+                    NetworkGameState.Instance.ShadowScore.Value = 99;
+                else if (OrbRoleValue == OrbRole.Light)
+                    NetworkGameState.Instance.LightScore.Value = 99;
+            }
+            EmitLocalFeedback("GUEST CHEAT [G] REFUSED: Only the Server/Host can change Score or HP!", Color.yellow);
+        }
     }
 
     // -------------------------------------------------------------------------

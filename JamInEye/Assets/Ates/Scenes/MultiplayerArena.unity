@@ -31525,12 +31525,10 @@ GameObject:
   - component: {fileID: 1552424878}
   - component: {fileID: 1552424877}
   - component: {fileID: 1552424876}
-  - component: {fileID: 1552424875}
-  - component: {fileID: 1552424874}
-  - component: {fileID: 1552424873}
   - component: {fileID: 1552424872}
   - component: {fileID: 1552424871}
   - component: {fileID: 1552424870}
+  - component: {fileID: 1552424885}
   m_Layer: 0
   m_Name: NetworkManager
   m_TagString: Untagged
@@ -31565,7 +31563,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   defaultPort: 7770
-  autoStartInBatchModeOrServer: 1
+  autoStartInBatchModeOrServer: 0
 --- !u!114 &1552424872
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -31581,65 +31579,6 @@ MonoBehaviour:
   _playerPrefab: {fileID: 6347131702931883695, guid: 3157f424373e4ec42bf49286fc39459b, type: 3}
   _addToDefaultScene: 1
   Spawns: []
---- !u!114 &1552424873
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1552424869}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 362dfd7e6009fb44c90beec3df0ad853, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: 
-  _useWss: 0
-  _sslConfiguration:
-    Enabled: 0
-    CertificatePath: 
-    CertificatePassword: 
-    SslProtocol: 0
-  _mtu: 1023
-  _port: 7770
-  _maximumClients: 2000
-  _clientAddress: 127.0.0.1
---- !u!114 &1552424874
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1552424869}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 6f48f002b825cbd45a19bd96d90f9edb, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: 
-  _stopSocketsOnThread: 0
-  _dontRoute: 0
-  _reuseAddress: 0
-  _ipv4BindAddress: 0.0.0.0
-  _enableIpv6: 0
-  _ipv6BindAddress: 
-  _port: 7770
-  _maximumClients: 4095
-  _clientAddress: 127.0.0.1
---- !u!114 &1552424875
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1552424869}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 314b449d3505bd24487ba69b61c2fda5, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: 
-  GlobalServerActions: 1
-  _transports:
-  - {fileID: 1552424874}
-  - {fileID: 1552424873}
 --- !u!114 &1552424876
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -31723,7 +31662,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 34e4a322dca349547989b14021da4e23, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  Transport: {fileID: 1552424875}
+  Transport: {fileID: 1552424885}
   _maximumClientPacketSize: 20480
   _intermediateLayer: {fileID: 0}
   _latencySimulator:
@@ -31745,7 +31684,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   _remoteServerTimeout: 2
-  _remoteServerTimeoutDuration: 60
+  _remoteServerTimeoutDuration: 8
   _changeFrameRate: 0
   _frameRate: 500
 --- !u!114 &1552424882
@@ -31762,7 +31701,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   _authenticator: {fileID: 0}
   _remoteClientTimeout: 2
-  _remoteClientTimeoutDuration: 60
+  _remoteClientTimeoutDuration: 8
   _allowPredictedSpawning: 0
   _reservedObjectIds: 15
   _syncTypeRate: 0.1
@@ -31808,6 +31747,36 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &1552424885
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1552424869}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 1cdcee4396754c63a1574492499cffc8, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  m_ProtocolType: 0
+  m_UseWebSockets: 0
+  m_UseEncryption: 0
+  m_MaxPacketQueueSize: 128
+  m_MaxPayloadSize: 6144
+  m_HeartbeatTimeoutMS: 500
+  m_ConnectTimeoutMS: 1000
+  m_MaxConnectAttempts: 60
+  m_DisconnectTimeoutMS: 30000
+  ConnectionData:
+    Address: 127.0.0.1
+    Port: 7770
+    ServerListenAddress: 0.0.0.0
+  DebugSimulator:
+    PacketDelayMS: 0
+    PacketJitterMS: 0
+    PacketDropRate: 0
+  m_MaximumClients: 4095
 --- !u!1 &1555215899
 GameObject:
   m_ObjectHideFlags: 0
@@ -32861,7 +32830,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 7c758a968c46b2d40bba42e7bc6a92a3, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  allowListenHostButton: 0
+  allowListenHostButton: 1
   showTouchJoystickOnDesktop: 0
 --- !u!4 &1679801486
 Transform:

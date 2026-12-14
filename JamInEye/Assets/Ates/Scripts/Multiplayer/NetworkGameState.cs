@@ -59,7 +59,9 @@ public class NetworkGameState : NetworkBehaviour
         Phase.Value = (int)MatchPhase.WaitingForPlayers;
         LastBanner.Value = "Waiting for Shadow & Light players...";
         Feed.Clear();
-        ServerAddFeed("Dedicated Server ready. Waiting for players...");
+        ServerAddFeed(IsClientInitialized
+            ? "Listen Host started! Waiting for Guest to join..."
+            : "Dedicated Server ready. Waiting for players...");
     }
 
     public override void OnStartNetwork()

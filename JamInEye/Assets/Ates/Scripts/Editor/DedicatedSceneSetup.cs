@@ -14,6 +14,7 @@ using FishNet.Object;
 using FishNet.Transporting.Bayou;
 using FishNet.Transporting.Multipass;
 using FishNet.Transporting.Tugboat;
+using FishNet.Transporting.UTP;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.SceneManagement;
@@ -62,6 +63,60 @@ public static class DedicatedSceneSetup
     public static void SetupDedicatedArenaFromLevel1()
     {
         BuildMultiplayerFromLevel(SourceLevel1Path);
+    }
+
+    [MenuItem("JamInEye Multiplayer/1c. Enable UnityTransport (Relay Join Code) on Current Scene")]
+    public static void SwitchCurrentSceneToUnityTransport()
+    {
+        if (EditorApplication.isPlayingOrWillChangePlaymode)
+        {
+            Debug.LogWarning("[DedicatedSceneSetup] Exit Play Mode first.");
+            return;
+        }
+
+        if (!File.Exists(ArenaScenePath))
+        {
+            SetupDedicatedArena();
+            return;
+        }
+
+        Scene scene = EditorSceneManager.OpenScene(ArenaScenePath, OpenSceneMode.Single);
+        NetworkManager nm = Object.FindFirstObjectByType<NetworkManager>();
+        if (nm == null)
+        {
+            Debug.LogError("[DedicatedSceneSetup] NetworkManager not found in MultiplayerArena.unity!");
+            return;
+        }
+
+        GameObject nmGo = nm.gameObject;
+        TransportManager tm = GetOrAdd<TransportManager>(nmGo);
+        UnityTransport utp = GetOrAdd<UnityTransport>(nmGo);
+        utp.SetConnectionData("127.0.0.1", 7770, "0.0.0.0");
+
+        // Remove old Multipass/Tugboat/Bayou components so UnityTransport is the clean sole transport on Listen branch
+        Multipass mp = nmGo.GetComponent<Multipass>();
+        if (mp != null) Object.DestroyImmediate(mp);
+        Tugboat tug = nmGo.GetComponent<Tugboat>();
+        if (tug != null) Object.DestroyImmediate(tug);
+        Bayou bayou = nmGo.GetComponent<Bayou>();
+        if (bayou != null) Object.DestroyImmediate(bayou);
+
+        tm.Transport = utp;
+        SerializedObject tmSo = new SerializedObject(tm);
+        SerializedProperty tmProp = tmSo.FindProperty("Transport");
+        if (tmProp != null) tmProp.objectReferenceValue = utp;
+        tmSo.ApplyModifiedPropertiesWithoutUndo();
+
+        MultiplayerHud hud = Object.FindFirstObjectByType<MultiplayerHud>();
+        if (hud != null) hud.allowListenHostButton = true;
+
+        DedicatedServerBootstrap boot = nmGo.GetComponent<DedicatedServerBootstrap>();
+        if (boot != null) boot.autoStartInBatchModeOrServer = false;
+
+        EditorSceneManager.MarkSceneDirty(scene);
+        EditorSceneManager.SaveScene(scene, ArenaScenePath);
+        AssetDatabase.SaveAssets();
+        Debug.Log("[DedicatedSceneSetup] Switched MultiplayerArena.unity to UnityTransport (Unity Relay Join Code ready)!");
     }
 
     private static void BuildMultiplayerFromLevel(string sourceLevelPath)
@@ -525,10 +580,10 @@ public static class DedicatedSceneSetup
             CreatePatrolHazard($"LevelPatrol_{(isBright ? "Bright" : "Dark")}_{i}", isBright, spr, patrolRoutes[i], 3.0f);
         }
 
-        // 11. Cross-Platform HUD & EventSystem
+        // 11. Cross-Platform HUD & EventSystem (Part B: Listen Server Host Mode)
         GameObject hudGo = new GameObject("MultiplayerHud");
         MultiplayerHud hud = hudGo.AddComponent<MultiplayerHud>();
-        hud.allowListenHostButton = false;
+        hud.allowListenHostButton = true;
 
         if (Object.FindFirstObjectByType<EventSystem>() == null)
         {
@@ -580,56 +635,29 @@ public static class DedicatedSceneSetup
         GetOrAdd<FishNet.Managing.Scened.SceneManager>(nmGo);
         GetOrAdd<ObserverManager>(nmGo);
         StatisticsManager statsMgr = GetOrAdd<StatisticsManager>(nmGo);
-        Multipass multipass = GetOrAdd<Multipass>(nmGo);
-        Tugboat tugboat = GetOrAdd<Tugboat>(nmGo);
-        Bayou bayou = GetOrAdd<Bayou>(nmGo);
+        UnityTransport utp = GetOrAdd<UnityTransport>(nmGo);
+        utp.SetConnectionData("127.0.0.1", 7770, "0.0.0.0");
         PlayerSpawner playerSpawner = GetOrAdd<PlayerSpawner>(nmGo);
-        GetOrAdd<DedicatedServerBootstrap>(nmGo);
+        DedicatedServerBootstrap bootstrap = GetOrAdd<DedicatedServerBootstrap>(nmGo);
+        bootstrap.autoStartInBatchModeOrServer = false; // Listen Server starts from HUD, never headless auto-start
         GetOrAdd<LatencyTestController>(nmGo);
 
-        SerializedObject tugSo = new SerializedObject(tugboat);
-        SetIntProp(tugSo, "_port", 7770);
-        SetStringProp(tugSo, "_clientAddress", "127.0.0.1");
-        SetStringProp(tugSo, "_ipv4BindAddress", "0.0.0.0");
-        SetBoolProp(tugSo, "_enableIpv6", false);
-        tugSo.ApplyModifiedPropertiesWithoutUndo();
-
-        SerializedObject bayouSo = new SerializedObject(bayou);
-        SetIntProp(bayouSo, "_port", 7770);
-        SetBoolProp(bayouSo, "_useWss", false);
-        SetStringProp(bayouSo, "_clientAddress", "127.0.0.1");
-        bayouSo.ApplyModifiedPropertiesWithoutUndo();
-
-        multipass.GlobalServerActions = true;
-        SerializedObject mpSo = new SerializedObject(multipass);
-        SerializedProperty transportsProp = mpSo.FindProperty("_transports");
-        if (transportsProp != null)
-        {
-            transportsProp.ClearArray();
-            transportsProp.InsertArrayElementAtIndex(0);
-            transportsProp.GetArrayElementAtIndex(0).objectReferenceValue = tugboat;
-            transportsProp.InsertArrayElementAtIndex(1);
-            transportsProp.GetArrayElementAtIndex(1).objectReferenceValue = bayou;
-        }
-        SerializedProperty clientTransportProp = mpSo.FindProperty("_clientTransport");
-        if (clientTransportProp != null)
-            clientTransportProp.objectReferenceValue = tugboat;
-        mpSo.ApplyModifiedPropertiesWithoutUndo();
-
-        transportMgr.Transport = multipass;
+        transportMgr.Transport = utp;
         SerializedObject tmSo = new SerializedObject(transportMgr);
         SerializedProperty tmTransportProp = tmSo.FindProperty("Transport");
-        if (tmTransportProp != null) tmTransportProp.objectReferenceValue = multipass;
+        if (tmTransportProp != null) tmTransportProp.objectReferenceValue = utp;
         tmSo.ApplyModifiedPropertiesWithoutUndo();
 
         SerializedObject srvSo = new SerializedObject(serverMgr);
         SetBoolProp(srvSo, "_startOnHeadless", false);
         SetBoolProp(srvSo, "_changeFrameRate", true);
         SetIntProp(srvSo, "_frameRate", 60);
+        SetIntProp(srvSo, "_remoteClientTimeoutDuration", 8);
         srvSo.ApplyModifiedPropertiesWithoutUndo();
 
         SerializedObject cliSo = new SerializedObject(clientMgr);
         SetBoolProp(cliSo, "_changeFrameRate", false);
+        SetIntProp(cliSo, "_remoteServerTimeoutDuration", 8);
         cliSo.ApplyModifiedPropertiesWithoutUndo();
 
         SerializedObject timeSo = new SerializedObject(timeMgr);
@@ -702,46 +730,17 @@ public static class DedicatedSceneSetup
         GetOrAdd<FishNet.Managing.Scened.SceneManager>(nmGo);
         GetOrAdd<ObserverManager>(nmGo);
         StatisticsManager statsMgr = GetOrAdd<StatisticsManager>(nmGo);
-        Multipass multipass = GetOrAdd<Multipass>(nmGo);
-        Tugboat tugboat = GetOrAdd<Tugboat>(nmGo);
-        Bayou bayou = GetOrAdd<Bayou>(nmGo);
+        UnityTransport utp = GetOrAdd<UnityTransport>(nmGo);
+        utp.SetConnectionData("127.0.0.1", 7770, "0.0.0.0");
         PlayerSpawner playerSpawner = GetOrAdd<PlayerSpawner>(nmGo);
-        GetOrAdd<DedicatedServerBootstrap>(nmGo);
+        DedicatedServerBootstrap bootstrap = GetOrAdd<DedicatedServerBootstrap>(nmGo);
+        bootstrap.autoStartInBatchModeOrServer = false; // Listen Server starts from HUD, never headless auto-start
         GetOrAdd<LatencyTestController>(nmGo);
 
-        SerializedObject tugSo = new SerializedObject(tugboat);
-        SetIntProp(tugSo, "_port", 7770);
-        SetStringProp(tugSo, "_clientAddress", "127.0.0.1");
-        SetStringProp(tugSo, "_ipv4BindAddress", "0.0.0.0");
-        SetBoolProp(tugSo, "_enableIpv6", false);
-        tugSo.ApplyModifiedPropertiesWithoutUndo();
-
-        SerializedObject bayouSo = new SerializedObject(bayou);
-        SetIntProp(bayouSo, "_port", 7770);
-        SetBoolProp(bayouSo, "_useWss", false);
-        SetStringProp(bayouSo, "_clientAddress", "127.0.0.1");
-        bayouSo.ApplyModifiedPropertiesWithoutUndo();
-
-        multipass.GlobalServerActions = true;
-        SerializedObject mpSo = new SerializedObject(multipass);
-        SerializedProperty transportsProp = mpSo.FindProperty("_transports");
-        if (transportsProp != null)
-        {
-            transportsProp.ClearArray();
-            transportsProp.InsertArrayElementAtIndex(0);
-            transportsProp.GetArrayElementAtIndex(0).objectReferenceValue = tugboat;
-            transportsProp.InsertArrayElementAtIndex(1);
-            transportsProp.GetArrayElementAtIndex(1).objectReferenceValue = bayou;
-        }
-        SerializedProperty clientTransportProp = mpSo.FindProperty("_clientTransport");
-        if (clientTransportProp != null)
-            clientTransportProp.objectReferenceValue = tugboat;
-        mpSo.ApplyModifiedPropertiesWithoutUndo();
-
-        transportMgr.Transport = multipass;
+        transportMgr.Transport = utp;
         SerializedObject tmSo = new SerializedObject(transportMgr);
         SerializedProperty tmTransportProp = tmSo.FindProperty("Transport");
-        if (tmTransportProp != null) tmTransportProp.objectReferenceValue = multipass;
+        if (tmTransportProp != null) tmTransportProp.objectReferenceValue = utp;
         tmSo.ApplyModifiedPropertiesWithoutUndo();
 
         SerializedObject srvSo = new SerializedObject(serverMgr);
