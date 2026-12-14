@@ -33,8 +33,18 @@ public class NetworkShadowArea : MonoBehaviour
         All.Remove(this);
     }
 
+    private static int _cachedShadowLayerMask = -1;
+
     public static bool IsPointInShadow(Vector2 worldPos)
     {
+        // 1. Check real JamInEye level Shadow colliders on the "Shadows" layer
+        if (_cachedShadowLayerMask == -1)
+            _cachedShadowLayerMask = LayerMask.GetMask("Shadows");
+
+        if (_cachedShadowLayerMask != 0 && Physics2D.OverlapPoint(worldPos, _cachedShadowLayerMask) != null)
+            return true;
+
+        // 2. Fallback: check manually registered NetworkShadowArea zones
         for (int i = All.Count - 1; i >= 0; i--)
         {
             NetworkShadowArea area = All[i];

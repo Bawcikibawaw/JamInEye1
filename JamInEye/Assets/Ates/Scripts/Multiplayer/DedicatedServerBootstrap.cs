@@ -45,7 +45,8 @@ public class DedicatedServerBootstrap : MonoBehaviour
         _nm.ClientManager.OnClientConnectionState += OnClientState;
 
         ushort port = ReadPortFromArgs(defaultPort);
-        ConfigureMultipassClientTransport(_nm);
+        bool preferBayou = PlayerPrefs.GetInt("JamInEye_UseBayouTcp", 0) == 1;
+        ConfigureMultipassClientTransport(_nm, preferBayou);
         if (_nm.TransportManager != null && _nm.TransportManager.Transport != null)
         {
             _nm.TransportManager.Transport.SetPort(port);
@@ -58,7 +59,7 @@ public class DedicatedServerBootstrap : MonoBehaviour
         }
     }
 
-    public static void ConfigureMultipassClientTransport(NetworkManager nm)
+    public static void ConfigureMultipassClientTransport(NetworkManager nm, bool useBayouTcp = false)
     {
         if (nm == null || nm.TransportManager == null) return;
         Multipass mp = nm.TransportManager.Transport as Multipass;
@@ -67,7 +68,10 @@ public class DedicatedServerBootstrap : MonoBehaviour
 #if UNITY_WEBGL && !UNITY_EDITOR
         mp.SetClientTransport<Bayou>();
 #else
-        mp.SetClientTransport<Tugboat>();
+        if (useBayouTcp)
+            mp.SetClientTransport<Bayou>();
+        else
+            mp.SetClientTransport<Tugboat>();
 #endif
     }
 
@@ -90,7 +94,18 @@ public class DedicatedServerBootstrap : MonoBehaviour
         ushort port = _nm.TransportManager != null && _nm.TransportManager.Transport != null
             ? _nm.TransportManager.Transport.GetPort()
             : defaultPort;
-        Debug.Log($"[DedicatedServer] Server state: {args.ConnectionState} (LAN IP: {GetLocalIPv4()}:{port})");
+        string tName = GetTransportName(args.TransportIndex);
+        Debug.Log($"[DedicatedServer] Server state ({tName}): {args.ConnectionState} (LAN IP: {GetLocalIPv4()}:{port})");
+    }
+
+    private string GetTransportName(int index)
+    {
+        if (_nm != null && _nm.TransportManager != null && _nm.TransportManager.Transport is Multipass mp)
+        {
+            if (index >= 0 && index < mp.Transports.Count && mp.Transports[index] != null)
+                return mp.Transports[index].GetType().Name;
+        }
+        return $"Transport#{index}";
     }
 
     private void OnRemoteState(NetworkConnection conn, RemoteConnectionStateArgs args)
@@ -106,7 +121,7 @@ public class DedicatedServerBootstrap : MonoBehaviour
 
     public static bool ShouldAutoStartDedicatedServer()
     {
-#if UNITY_SERVER
+#if UNITY_SERVER && !UNITY_EDITOR
         return true;
 #else
         if (Application.isBatchMode)

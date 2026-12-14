@@ -15,9 +15,11 @@ using FishNet.Transporting.Bayou;
 using FishNet.Transporting.Multipass;
 using FishNet.Transporting.Tugboat;
 using UnityEditor;
+using UnityEditor.Build;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
 
 /// <summary>
@@ -28,6 +30,8 @@ using UnityEngine.SceneManagement;
 [InitializeOnLoad]
 public static class DedicatedSceneSetup
 {
+    private const string SourceLevel2Path = "Assets/Ates/Scenes/Levels/Level_2.unity";
+    private const string SourceLevel1Path = "Assets/Ates/Scenes/Levels/Level_1.unity";
     private const string ArenaScenePath = "Assets/Ates/Scenes/MultiplayerArena.unity";
     private const string PlayerPrefabPath = "Assets/Ates/Prefabs/Multiplayer/NetworkSlimePlayer.prefab";
     private const ulong PlayerAssetPathHash = 9182736451029384756UL;
@@ -48,8 +52,19 @@ public static class DedicatedSceneSetup
         }
     }
 
-    [MenuItem("JamInEye Multiplayer/1. Setup Dedicated Arena Scene & Prefabs")]
+    [MenuItem("JamInEye Multiplayer/1. Setup Multiplayer Race Level (from Level_2)")]
     public static void SetupDedicatedArena()
+    {
+        BuildMultiplayerFromLevel(SourceLevel2Path);
+    }
+
+    [MenuItem("JamInEye Multiplayer/1b. Setup Multiplayer Race Level (from Level_1)")]
+    public static void SetupDedicatedArenaFromLevel1()
+    {
+        BuildMultiplayerFromLevel(SourceLevel1Path);
+    }
+
+    private static void BuildMultiplayerFromLevel(string sourceLevelPath)
     {
         if (EditorApplication.isPlayingOrWillChangePlaymode)
         {
@@ -70,9 +85,22 @@ public static class DedicatedSceneSetup
         NetworkObject playerPrefab = CreateOrUpdatePlayerPrefab(circleSprite, ringSprite);
         FishNet.Editing.RefreshDefaultPrefabsMenu.RebuildDefaultPrefabs();
 
-        // 2. Build the dedicated multiplayer arena scene
-        Scene scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-        PopulateArenaScene(playerPrefab, circleSprite, ringSprite, squareSprite);
+        // 2. Clone the real JamInEye level into MultiplayerArena.unity (never touches original level!)
+        Scene scene;
+        if (File.Exists(sourceLevelPath))
+        {
+            AssetDatabase.DeleteAsset(ArenaScenePath);
+            AssetDatabase.CopyAsset(sourceLevelPath, ArenaScenePath);
+            AssetDatabase.Refresh();
+            scene = EditorSceneManager.OpenScene(ArenaScenePath, OpenSceneMode.Single);
+            ConvertRealLevelToMultiplayerRace(playerPrefab, circleSprite, ringSprite, squareSprite);
+        }
+        else
+        {
+            Debug.LogWarning($"[DedicatedSceneSetup] Source level {sourceLevelPath} not found, falling back to arena.");
+            scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            PopulateArenaScene(playerPrefab, circleSprite, ringSprite, squareSprite);
+        }
 
         EditorSceneManager.SaveScene(scene, ArenaScenePath);
 
@@ -85,7 +113,7 @@ public static class DedicatedSceneSetup
         AssetDatabase.SaveAssets();
         AssetDatabase.Refresh();
 
-        Debug.Log("[DedicatedSceneSetup] Dedicated MultiplayerArena scene and NetworkSlimePlayer prefab are ready!");
+        Debug.Log($"[DedicatedSceneSetup] Multiplayer Race Level ready from {sourceLevelPath} -> {ArenaScenePath}!");
     }
 
     [MenuItem("JamInEye Multiplayer/2. Build Windows Dedicated Server (Headless)")]
@@ -131,7 +159,15 @@ public static class DedicatedSceneSetup
         PlayerSettings.runInBackground = true;
         PlayerSettings.Android.forceInternetPermission = true;
         PlayerSettings.iOS.requiresFullScreen = true;
-        Debug.Log("[DedicatedSceneSetup] Configured Android & iOS landscape, internet permission, and safe-area settings.");
+
+        // BlueStacks + universal Android stability: use OpenGLES3 (Vulkan crashes BlueStacks)
+        // and include both ARM64 (real Android phones) and X86_64 (BlueStacks / PC emulators).
+        PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.Android, false);
+        PlayerSettings.SetGraphicsAPIs(BuildTarget.Android, new[] { GraphicsDeviceType.OpenGLES3 });
+        PlayerSettings.SetScriptingBackend(NamedBuildTarget.Android, ScriptingImplementation.IL2CPP);
+        PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64 | AndroidArchitecture.X86_64;
+
+        Debug.Log("[DedicatedSceneSetup] Configured Android (OpenGLES3 + ARM64 & x86_64 for phones & BlueStacks) & iOS settings.");
     }
 
     [MenuItem("JamInEye Multiplayer/5. Build Android APK (Development)")]
@@ -231,9 +267,10 @@ public static class DedicatedSceneSetup
 
     private static NetworkObject CreateOrUpdatePlayerPrefab(Sprite circleSprite, Sprite ringSprite)
     {
-        Sprite bodySprite = AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Ates/Sprites/Head.png");
+        // Use the white circle sprite so SpriteRenderer.color cleanly tints Shadow Orb (dark) vs Light Orb (pure white)!
+        // (Head.png is baked black, so multiplying it by white would still render black.)
+        Sprite bodySprite = circleSprite;
         Sprite eyeSprite = AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Ates/Sprites/eyes.png");
-        if (bodySprite == null) bodySprite = circleSprite;
         if (eyeSprite == null) eyeSprite = circleSprite;
 
         GameObject root = new GameObject("NetworkSlimePlayer");
@@ -256,13 +293,13 @@ public static class DedicatedSceneSetup
 
         NetworkSlimePlayer player = root.AddComponent<NetworkSlimePlayer>();
 
-        // Visual aura ring
+        // Visual aura ring (high sorting order so orbs always render above level tilemaps & furniture)
         GameObject auraGo = new GameObject("Aura");
         auraGo.transform.SetParent(root.transform, false);
         auraGo.transform.localScale = new Vector3(1.55f, 1.55f, 1f);
         SpriteRenderer auraSr = auraGo.AddComponent<SpriteRenderer>();
         auraSr.sprite = ringSprite;
-        auraSr.sortingOrder = 4;
+        auraSr.sortingOrder = 14;
 
         // Visual slime body
         GameObject bodyGo = new GameObject("Body");
@@ -270,7 +307,7 @@ public static class DedicatedSceneSetup
         bodyGo.transform.localScale = Vector3.one;
         SpriteRenderer bodySr = bodyGo.AddComponent<SpriteRenderer>();
         bodySr.sprite = bodySprite;
-        bodySr.sortingOrder = 5;
+        bodySr.sortingOrder = 15;
 
         // Visual eye
         GameObject eyeGo = new GameObject("Eye");
@@ -278,7 +315,7 @@ public static class DedicatedSceneSetup
         eyeGo.transform.localScale = new Vector3(0.45f, 0.45f, 1f);
         SpriteRenderer eyeSr = eyeGo.AddComponent<SpriteRenderer>();
         eyeSr.sprite = eyeSprite;
-        eyeSr.sortingOrder = 6;
+        eyeSr.sortingOrder = 16;
 
         // 8 soft-body perimeter visual nodes
         Transform[] edgeNodes = new Transform[8];
@@ -299,7 +336,7 @@ public static class DedicatedSceneSetup
         lr.useWorldSpace = true;
         lr.startWidth = 0.10f;
         lr.endWidth = 0.03f;
-        lr.sortingOrder = 10;
+        lr.sortingOrder = 25;
         Material lineMat = new Material(Shader.Find("Sprites/Default"));
         lr.sharedMaterial = lineMat;
         lr.startColor = new Color(1f, 0.9f, 0.3f, 0.95f);
@@ -318,6 +355,305 @@ public static class DedicatedSceneSetup
         SetPrefabAssetPathHash(savedNob, PlayerAssetPathHash);
         EditorUtility.SetDirty(saved);
         return savedNob;
+    }
+
+    private static void ConvertRealLevelToMultiplayerRace(NetworkObject playerPrefab, Sprite circleSprite, Sprite ringSprite, Sprite squareSprite)
+    {
+        // 1. Read Start position from the single-player Blob-Player
+        Vector2 shadowSpawn = new Vector2(18f, -40f);
+        SlimeThrower spPlayer = Object.FindFirstObjectByType<SlimeThrower>();
+        if (spPlayer != null)
+        {
+            shadowSpawn = spPlayer.transform.position;
+        }
+        else
+        {
+            GameObject blob = GameObject.Find("Blob-Player");
+            if (blob != null) shadowSpawn = blob.transform.position;
+        }
+
+        // 2. Read Finish Line position & bounds from LevelTrigger
+        Vector2 finishPos = shadowSpawn + new Vector2(45f, 0f);
+        Vector2 finishSize = new Vector2(3.2f, 16f);
+        LevelTrigger spTrigger = Object.FindFirstObjectByType<LevelTrigger>();
+        if (spTrigger != null)
+        {
+            BoxCollider2D trigCol = spTrigger.GetComponent<BoxCollider2D>();
+            if (trigCol != null)
+            {
+                finishPos = trigCol.bounds.center;
+                finishSize = new Vector2(Mathf.Max(2.2f, trigCol.bounds.size.x), Mathf.Max(4f, trigCol.bounds.size.y));
+            }
+            else
+            {
+                finishPos = spTrigger.transform.position;
+            }
+        }
+
+        // 3. Collect all real WaypointPath patrol routes before removing single-player spawner
+        var patrolRoutes = new System.Collections.Generic.List<Vector2[]>();
+        foreach (WaypointPath wp in Object.FindObjectsByType<WaypointPath>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            Transform[] pts = wp.GetWaypoints();
+            if (pts != null && pts.Length >= 2)
+            {
+                Vector2[] arr = new Vector2[pts.Length];
+                for (int i = 0; i < pts.Length; i++)
+                    arr[i] = pts[i].position;
+                patrolRoutes.Add(arr);
+            }
+        }
+
+        // 4. Remove single-player-only objects (keep Ground, Walls, Furniture, Obstacles, Tile Shadows, Lights, Audio!)
+        string[] removeByName = { "Blob-Player", "PauseCanvas", "ChargeCanvas", "GameTimer", "SceneFadeIn", "LevelManager", "WaypointRegistry", "CinemachineCamera", "Global Volume" };
+        foreach (string objName in removeByName)
+        {
+            GameObject go = GameObject.Find(objName);
+            if (go != null) Object.DestroyImmediate(go);
+        }
+        foreach (SlimeThrower st in Object.FindObjectsByType<SlimeThrower>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            Object.DestroyImmediate(st.gameObject);
+        foreach (LevelTrigger lt in Object.FindObjectsByType<LevelTrigger>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            Object.DestroyImmediate(lt.gameObject);
+        foreach (WaypointPathRegistry reg in Object.FindObjectsByType<WaypointPathRegistry>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            Object.DestroyImmediate(reg.gameObject);
+        foreach (ShadowZone sz in Object.FindObjectsByType<ShadowZone>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            // Keep the Collider2D on the Shadows layer so NetworkShadowArea.IsPointInShadow detects all real level shadows!
+            Object.DestroyImmediate(sz);
+        }
+        // Strip single-player ObstacleCollision & editor-only TilemapGroupedShadowBuilder so they don't run on mobile/server
+        foreach (MonoBehaviour mb in Object.FindObjectsByType<MonoBehaviour>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            if (mb == null) continue;
+            string tn = mb.GetType().Name;
+            if (tn == "ObstacleCollision" || tn == "TilemapGroupedShadowBuilder")
+                Object.DestroyImmediate(mb);
+        }
+
+        // 5. Compute safe Sunlit spawn for Light Orb right near Shadow Orb start (outside Shadows & Walls/Obstacles)
+        Physics2D.SyncTransforms();
+        Vector2 lightSpawn = FindSunlitSpawnNear(shadowSpawn, finishPos);
+        Debug.Log($"[DedicatedSceneSetup] Real level spawns -> Shadow: {shadowSpawn}, Light: {lightSpawn}, Finish: {finishPos} (size {finishSize})");
+
+        // 6. Configure Main Camera cleanly at root with MultiplayerCameraFollow (no Cinemachine, no mobile-crashing PostProcessing)
+        Camera mainCam = Camera.main;
+        if (mainCam == null)
+        {
+            GameObject camGo = new GameObject("Main Camera");
+            camGo.tag = "MainCamera";
+            mainCam = camGo.AddComponent<Camera>();
+            camGo.AddComponent<AudioListener>();
+        }
+        mainCam.transform.SetParent(null, true);
+        mainCam.transform.localScale = Vector3.one;
+        GameObject oldCamParent = GameObject.Find("Camera");
+        if (oldCamParent != null && oldCamParent != mainCam.gameObject)
+            Object.DestroyImmediate(oldCamParent);
+
+        foreach (Component comp in mainCam.GetComponents<Component>())
+        {
+            if (comp == null) continue;
+            string tn = comp.GetType().Name;
+            if (tn.Contains("Cinemachine"))
+            {
+                Object.DestroyImmediate(comp);
+            }
+            else if (tn == "UniversalAdditionalCameraData")
+            {
+                SerializedObject uacSo = new SerializedObject(comp);
+                SetBoolProp(uacSo, "m_RenderPostProcessing", false);
+                SetBoolProp(uacSo, "m_AllowHDROutput", false);
+                SetIntProp(uacSo, "m_Antialiasing", 0);
+                uacSo.ApplyModifiedPropertiesWithoutUndo();
+            }
+        }
+        mainCam.orthographic = true;
+        mainCam.orthographicSize = 7.5f;
+        mainCam.allowHDR = false;
+        mainCam.allowMSAA = false;
+        mainCam.clearFlags = CameraClearFlags.SolidColor;
+        mainCam.backgroundColor = new Color(0.10f, 0.10f, 0.14f, 1f);
+        mainCam.transform.position = new Vector3(shadowSpawn.x, shadowSpawn.y, -10f);
+        MultiplayerCameraFollow camFollow = GetOrAdd<MultiplayerCameraFollow>(mainCam.gameObject);
+        camFollow.defaultFallbackPos = shadowSpawn;
+
+        // 7. Create FishNet NetworkManager (Multipass = Tugboat IPv4 UDP 7770 + Bayou WS TCP 7770)
+        CreateConfiguredNetworkManager(playerPrefab);
+
+        // 8. Create GameState Scene NetworkObject (Race to the End: 1 finish wins)
+        GameObject gsGo = new GameObject("GameState");
+        gsGo.AddComponent<NetworkObject>();
+        NetworkGameState gs = gsGo.AddComponent<NetworkGameState>();
+        gs.defaultWinningScore = 1;
+
+        // 9. Create Server-Authoritative Finish Line at the exact LevelTrigger exit
+        GameObject finishGo = new GameObject("FinishLine");
+        finishGo.transform.position = new Vector3(finishPos.x, finishPos.y, 0f);
+        finishGo.AddComponent<NetworkObject>();
+        BoxCollider2D finishCol = finishGo.AddComponent<BoxCollider2D>();
+        finishCol.isTrigger = true;
+        finishCol.size = finishSize;
+        NetworkFinishLine finishLine = finishGo.AddComponent<NetworkFinishLine>();
+        finishLine.shadowSpawnPosition = shadowSpawn;
+        finishLine.lightSpawnPosition = lightSpawn;
+        finishLine.finishZoneSize = finishSize;
+
+        GameObject finishGlow = new GameObject("FinishGlow");
+        finishGlow.transform.SetParent(finishGo.transform, false);
+        finishGlow.transform.localScale = new Vector3(finishSize.x, finishSize.y, 1f);
+        SpriteRenderer finishSr = finishGlow.AddComponent<SpriteRenderer>();
+        finishSr.sprite = squareSprite;
+        finishSr.color = new Color(1f, 0.85f, 0.15f, 0.35f);
+        finishSr.sortingOrder = 10;
+        finishLine.glowRenderer = finishSr;
+
+        // Visual Start Marker Rings so players clearly see Shadow & Light starting spots
+        CreateVisualSprite("ShadowStartRing", null, shadowSpawn, new Vector2(1.4f, 1.4f), new Color(0.5f, 0.25f, 1f, 0.55f), 8, ringSprite);
+        CreateVisualSprite("LightStartRing", null, lightSpawn, new Vector2(1.4f, 1.4f), new Color(1f, 0.88f, 0.25f, 0.65f), 8, ringSprite);
+
+        // 10. Create Server-Authoritative Patrolling Hazards on the real level's WaypointPaths
+        Sprite ratSprite = AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Ates/Sprites/enemy_rat.png");
+        Sprite rabbitSprite = AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Ates/Sprites/Rabbit.png");
+        if (ratSprite == null) ratSprite = circleSprite;
+        if (rabbitSprite == null) rabbitSprite = circleSprite;
+
+        for (int i = 0; i < patrolRoutes.Count; i++)
+        {
+            bool isBright = (i % 2 == 0);
+            Sprite spr = (i % 3 == 0) ? rabbitSprite : ratSprite;
+            CreatePatrolHazard($"LevelPatrol_{(isBright ? "Bright" : "Dark")}_{i}", isBright, spr, patrolRoutes[i], 3.0f);
+        }
+
+        // 11. Cross-Platform HUD & EventSystem
+        GameObject hudGo = new GameObject("MultiplayerHud");
+        MultiplayerHud hud = hudGo.AddComponent<MultiplayerHud>();
+        hud.allowListenHostButton = false;
+
+        if (Object.FindFirstObjectByType<EventSystem>() == null)
+        {
+            GameObject esGo = new GameObject("EventSystem");
+            esGo.AddComponent<EventSystem>();
+            esGo.AddComponent<StandaloneInputModule>();
+        }
+    }
+
+    private static Vector2 FindSunlitSpawnNear(Vector2 shadowSpawn, Vector2 finishPos)
+    {
+        int shadowMask = LayerMask.GetMask("Shadows");
+        int solidMask = LayerMask.GetMask("Default", "Walls", "BrightObs", "DarkObs");
+        Vector2 forward = (finishPos - shadowSpawn).normalized;
+        if (forward.sqrMagnitude < 0.01f) forward = Vector2.right;
+
+        float[] radii = { 1.6f, 2.2f, 2.8f, 3.4f, 4.2f, 5.2f };
+        int angleSteps = 16;
+        float baseAngle = Mathf.Atan2(forward.y, forward.x);
+
+        foreach (float r in radii)
+        {
+            for (int step = 0; step < angleSteps; step++)
+            {
+                float offsetAngle = (step % 2 == 0 ? 1 : -1) * ((step + 1) / 2) * (Mathf.PI * 2f / angleSteps);
+                float ang = baseAngle + offsetAngle;
+                Vector2 candidate = shadowSpawn + new Vector2(Mathf.Cos(ang) * r, Mathf.Sin(ang) * r);
+
+                bool inShadow = shadowMask != 0 && Physics2D.OverlapPoint(candidate, shadowMask) != null;
+                if (inShadow) continue;
+
+                bool blocked = solidMask != 0 && Physics2D.OverlapCircle(candidate, 0.52f, solidMask) != null;
+                if (!blocked)
+                    return candidate;
+            }
+        }
+
+        return shadowSpawn + forward * 2.2f;
+    }
+
+    private static void CreateConfiguredNetworkManager(NetworkObject playerPrefab)
+    {
+        GameObject nmGo = new GameObject("NetworkManager");
+        nmGo.AddComponent<NetworkManager>();
+        ServerManager serverMgr = GetOrAdd<ServerManager>(nmGo);
+        ClientManager clientMgr = GetOrAdd<ClientManager>(nmGo);
+        TransportManager transportMgr = GetOrAdd<TransportManager>(nmGo);
+        TimeManager timeMgr = GetOrAdd<TimeManager>(nmGo);
+        GetOrAdd<FishNet.Managing.Scened.SceneManager>(nmGo);
+        GetOrAdd<ObserverManager>(nmGo);
+        StatisticsManager statsMgr = GetOrAdd<StatisticsManager>(nmGo);
+        Multipass multipass = GetOrAdd<Multipass>(nmGo);
+        Tugboat tugboat = GetOrAdd<Tugboat>(nmGo);
+        Bayou bayou = GetOrAdd<Bayou>(nmGo);
+        PlayerSpawner playerSpawner = GetOrAdd<PlayerSpawner>(nmGo);
+        GetOrAdd<DedicatedServerBootstrap>(nmGo);
+        GetOrAdd<LatencyTestController>(nmGo);
+
+        SerializedObject tugSo = new SerializedObject(tugboat);
+        SetIntProp(tugSo, "_port", 7770);
+        SetStringProp(tugSo, "_clientAddress", "127.0.0.1");
+        SetStringProp(tugSo, "_ipv4BindAddress", "0.0.0.0");
+        SetBoolProp(tugSo, "_enableIpv6", false);
+        tugSo.ApplyModifiedPropertiesWithoutUndo();
+
+        SerializedObject bayouSo = new SerializedObject(bayou);
+        SetIntProp(bayouSo, "_port", 7770);
+        SetBoolProp(bayouSo, "_useWss", false);
+        SetStringProp(bayouSo, "_clientAddress", "127.0.0.1");
+        bayouSo.ApplyModifiedPropertiesWithoutUndo();
+
+        multipass.GlobalServerActions = true;
+        SerializedObject mpSo = new SerializedObject(multipass);
+        SerializedProperty transportsProp = mpSo.FindProperty("_transports");
+        if (transportsProp != null)
+        {
+            transportsProp.ClearArray();
+            transportsProp.InsertArrayElementAtIndex(0);
+            transportsProp.GetArrayElementAtIndex(0).objectReferenceValue = tugboat;
+            transportsProp.InsertArrayElementAtIndex(1);
+            transportsProp.GetArrayElementAtIndex(1).objectReferenceValue = bayou;
+        }
+        SerializedProperty clientTransportProp = mpSo.FindProperty("_clientTransport");
+        if (clientTransportProp != null)
+            clientTransportProp.objectReferenceValue = tugboat;
+        mpSo.ApplyModifiedPropertiesWithoutUndo();
+
+        transportMgr.Transport = multipass;
+        SerializedObject tmSo = new SerializedObject(transportMgr);
+        SerializedProperty tmTransportProp = tmSo.FindProperty("Transport");
+        if (tmTransportProp != null) tmTransportProp.objectReferenceValue = multipass;
+        tmSo.ApplyModifiedPropertiesWithoutUndo();
+
+        SerializedObject srvSo = new SerializedObject(serverMgr);
+        SetBoolProp(srvSo, "_startOnHeadless", false);
+        SetBoolProp(srvSo, "_changeFrameRate", true);
+        SetIntProp(srvSo, "_frameRate", 60);
+        srvSo.ApplyModifiedPropertiesWithoutUndo();
+
+        SerializedObject cliSo = new SerializedObject(clientMgr);
+        SetBoolProp(cliSo, "_changeFrameRate", false);
+        cliSo.ApplyModifiedPropertiesWithoutUndo();
+
+        SerializedObject timeSo = new SerializedObject(timeMgr);
+        SetIntProp(timeSo, "_tickRate", 30);
+        timeSo.ApplyModifiedPropertiesWithoutUndo();
+
+        playerSpawner.SetPlayerPrefab(playerPrefab);
+        SerializedObject psSo = new SerializedObject(playerSpawner);
+        SerializedProperty prefabProp = psSo.FindProperty("_playerPrefab");
+        if (prefabProp != null) prefabProp.objectReferenceValue = playerPrefab;
+        psSo.ApplyModifiedPropertiesWithoutUndo();
+
+        SerializedObject statsSo = new SerializedObject(statsMgr);
+        SerializedProperty trafficProp = statsSo.FindProperty("_networkTraffic");
+        if (trafficProp != null)
+        {
+            SerializedProperty modeProp = trafficProp.FindPropertyRelative("_enableMode");
+            if (modeProp != null) modeProp.enumValueIndex = 1;
+            SerializedProperty updClient = trafficProp.FindPropertyRelative("_updateClient");
+            if (updClient != null) updClient.boolValue = true;
+            SerializedProperty updServer = trafficProp.FindPropertyRelative("_updateServer");
+            if (updServer != null) updServer.boolValue = true;
+        }
+        statsSo.ApplyModifiedPropertiesWithoutUndo();
     }
 
     private static void PopulateArenaScene(NetworkObject playerPrefab, Sprite circleSprite, Sprite ringSprite, Sprite squareSprite)
@@ -377,6 +713,7 @@ public static class DedicatedSceneSetup
         SetIntProp(tugSo, "_port", 7770);
         SetStringProp(tugSo, "_clientAddress", "127.0.0.1");
         SetStringProp(tugSo, "_ipv4BindAddress", "0.0.0.0");
+        SetBoolProp(tugSo, "_enableIpv6", false);
         tugSo.ApplyModifiedPropertiesWithoutUndo();
 
         SerializedObject bayouSo = new SerializedObject(bayou);
@@ -409,7 +746,14 @@ public static class DedicatedSceneSetup
 
         SerializedObject srvSo = new SerializedObject(serverMgr);
         SetBoolProp(srvSo, "_startOnHeadless", false); // DedicatedServerBootstrap controls startup cleanly
+        SetBoolProp(srvSo, "_changeFrameRate", true);
+        SetIntProp(srvSo, "_frameRate", 60); // Keep cloud VPS CPU low & steady
         srvSo.ApplyModifiedPropertiesWithoutUndo();
+
+        ClientManager clientMgr = GetOrAdd<ClientManager>(nmGo);
+        SerializedObject cliSo = new SerializedObject(clientMgr);
+        SetBoolProp(cliSo, "_changeFrameRate", false);
+        cliSo.ApplyModifiedPropertiesWithoutUndo();
 
         SerializedObject timeSo = new SerializedObject(timeMgr);
         SetIntProp(timeSo, "_tickRate", 30);
@@ -494,7 +838,7 @@ public static class DedicatedSceneSetup
         visual.transform.localScale = new Vector3(0.85f, 0.85f, 1f);
         SpriteRenderer sr = visual.AddComponent<SpriteRenderer>();
         sr.sprite = sprite;
-        sr.sortingOrder = 4;
+        sr.sortingOrder = 12;
         sr.color = isBright ? new Color(1f, 0.98f, 0.85f, 1f) : new Color(0.14f, 0.10f, 0.22f, 1f);
         hazard.spriteRenderer = sr;
     }

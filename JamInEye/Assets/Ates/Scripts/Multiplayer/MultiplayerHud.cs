@@ -1,12 +1,13 @@
 using System;
 using FishNet;
 using FishNet.Managing;
+using FishNet.Transporting;
 using UnityEngine;
 
 /// <summary>
 /// Cross-platform (Windows, macOS, Android, iOS) Safe-Area HUD for JamInEye Dedicated Server Multiplayer.
 /// Includes:
-/// - Dedicated Server & Client connection panel (IP + Port, LAN IP display)
+/// - Dedicated Server & Client connection panel (IP + Port, UDP/TCP transport selector, LAN IP display)
 /// - Live Scoreboard, Timer, Asymmetric Role Badge (Shadow Orb vs Light Orb), HP & Overcharge bars
 /// - Live RTT (ms) + 150 ms Latency Simulator toggle
 /// - Touch-friendly Cheat Test drawer (C/X/T/G)
@@ -20,7 +21,13 @@ public class MultiplayerHud : MonoBehaviour
 
     private string _address = "127.0.0.1";
     private ushort _port = 7770;
+    private bool _useBayouTcp;
     private bool _showCheatsDrawer;
+
+    private NetworkManager _boundNm;
+    private LocalConnectionState _clientState = LocalConnectionState.Stopped;
+    private LocalConnectionState _serverState = LocalConnectionState.Stopped;
+    private bool _userCancelledConnect;
 
     // Flash banner state
     private string _flashText = "";
@@ -47,6 +54,9 @@ public class MultiplayerHud : MonoBehaviour
         _whiteTex.SetPixel(0, 0, Color.white);
         _whiteTex.Apply();
 
+        _address = PlayerPrefs.GetString("JamInEye_LastServerIP", "127.0.0.1");
+        _useBayouTcp = PlayerPrefs.GetInt("JamInEye_UseBayouTcp", 0) == 1;
+
 #if UNITY_WEBGL && !UNITY_EDITOR
         // Auto-fill the AWS server IP from the URL the iPhone opened (e.g. http://<AWS_IP>:8080)
         try
@@ -59,6 +69,7 @@ public class MultiplayerHud : MonoBehaviour
             }
         }
         catch { }
+        _useBayouTcp = true;
         showTouchJoystickOnDesktop = true;
 #endif
 
@@ -66,8 +77,63 @@ public class MultiplayerHud : MonoBehaviour
         NetworkSlimePlayer.OnLocalFeedback += HandleBanner;
     }
 
+    private void Start()
+    {
+        TryBindNetworkManager();
+    }
+
+    private void TryBindNetworkManager()
+    {
+        if (_boundNm != null) return;
+        _boundNm = InstanceFinder.NetworkManager;
+        if (_boundNm == null) return;
+
+        _boundNm.ClientManager.OnClientConnectionState += HandleClientConnectionState;
+        _boundNm.ServerManager.OnServerConnectionState += HandleServerConnectionState;
+    }
+
+    private void HandleClientConnectionState(ClientConnectionStateArgs args)
+    {
+        LocalConnectionState prev = _clientState;
+        _clientState = args.ConnectionState;
+
+        if (args.ConnectionState == LocalConnectionState.Started)
+        {
+            _userCancelledConnect = false;
+            HandleBanner($"Connected to {_address}:{_port}!", Color.green);
+        }
+        else if (args.ConnectionState == LocalConnectionState.Stopped)
+        {
+            if (_userCancelledConnect)
+            {
+                _userCancelledConnect = false;
+            }
+            else if (prev == LocalConnectionState.Starting)
+            {
+                string mode = _useBayouTcp ? "TCP/WS" : "UDP";
+                HandleBanner($"Cannot reach {_address}:{_port} ({mode}). Check firewall/IP or switch UDP/TCP!", new Color(1f, 0.35f, 0.35f));
+            }
+            else if (prev == LocalConnectionState.Started)
+            {
+                HandleBanner(allowListenHostButton ? "HOST LEFT — Disconnected from match" : "Disconnected from server", new Color(1f, 0.45f, 0.25f));
+            }
+        }
+    }
+
+    private void HandleServerConnectionState(ServerConnectionStateArgs args)
+    {
+        _serverState = args.ConnectionState;
+    }
+
     private void OnDestroy()
     {
+        if (_boundNm != null)
+        {
+            if (_boundNm.ClientManager != null)
+                _boundNm.ClientManager.OnClientConnectionState -= HandleClientConnectionState;
+            if (_boundNm.ServerManager != null)
+                _boundNm.ServerManager.OnServerConnectionState -= HandleServerConnectionState;
+        }
         NetworkGameState.OnBannerFlash -= HandleBanner;
         NetworkSlimePlayer.OnLocalFeedback -= HandleBanner;
         NetworkSlimePlayer.MobileSwimInput = Vector2.zero;
@@ -194,8 +260,10 @@ public class MultiplayerHud : MonoBehaviour
         float uiScale = Mathf.Clamp(Screen.height / 720f, 0.85f, 1.85f);
         EnsureStyles(uiScale);
 
+        TryBindNetworkManager();
         bool serverStarted = nm.ServerManager.Started;
         bool clientStarted = nm.ClientManager.Started;
+        bool clientConnecting = !clientStarted && _clientState == LocalConnectionState.Starting;
         bool isDedicatedServer = serverStarted && !clientStarted;
 
         float leftPanelWidth = Mathf.Min(330f * uiScale, safeWidth * 0.42f);
@@ -203,10 +271,25 @@ public class MultiplayerHud : MonoBehaviour
         GUILayout.BeginVertical(_boxStyle);
 
         string archLabel = allowListenHostButton ? "LISTEN SERVER" : "DEDICATED SERVER";
-        string stateTag = (serverStarted && clientStarted) ? "[HOST]" : serverStarted ? "[SERVER]" : clientStarted ? "[CLIENT]" : "[OFFLINE]";
+        string stateTag = (serverStarted && clientStarted) ? "[HOST]"
+            : serverStarted ? "[SERVER]"
+            : clientStarted ? "[CLIENT]"
+            : clientConnecting ? "[CONNECTING...]"
+            : "[OFFLINE]";
         GUILayout.Label($"JamInEye MP ({archLabel}) {stateTag}", _boldLabelStyle);
 
-        if (!serverStarted && !clientStarted)
+        if (clientConnecting && !serverStarted)
+        {
+            string modeLabel = _useBayouTcp ? "TCP/WS (Bayou)" : "UDP (Tugboat)";
+            GUILayout.Label($"Connecting to {_address}:{_port} via {modeLabel}...", _boldLabelStyle);
+            if (GUILayout.Button("Cancel Connection", _buttonStyle, GUILayout.Height(32f * uiScale)))
+            {
+                _userCancelledConnect = true;
+                nm.ClientManager.StopConnection();
+                HandleBanner("Connection cancelled.", Color.yellow);
+            }
+        }
+        else if (!serverStarted && !clientStarted)
         {
             GUILayout.BeginHorizontal();
             GUILayout.Label("IP:", _labelStyle, GUILayout.Width(28f * uiScale));
@@ -215,13 +298,31 @@ public class MultiplayerHud : MonoBehaviour
             ushort.TryParse(portStr, out _port);
             GUILayout.EndHorizontal();
 
+#if !UNITY_WEBGL || UNITY_EDITOR
+            string protoBtn = _useBayouTcp ? "Transport: TCP/WS (Bayou)" : "Transport: UDP (Tugboat)";
+            if (GUILayout.Button(protoBtn, _buttonStyle, GUILayout.Height(26f * uiScale)))
+            {
+                _useBayouTcp = !_useBayouTcp;
+                PlayerPrefs.SetInt("JamInEye_UseBayouTcp", _useBayouTcp ? 1 : 0);
+                PlayerPrefs.Save();
+            }
+#endif
+
             float btnH = 34f * uiScale;
             if (GUILayout.Button("Join Server (Start Client)", _buttonStyle, GUILayout.Height(btnH)))
             {
-                DedicatedServerBootstrap.ConfigureMultipassClientTransport(nm);
-                nm.TransportManager.Transport.SetClientAddress(_address.Trim());
+                string trimmedIp = _address.Trim();
+                _address = trimmedIp;
+                PlayerPrefs.SetString("JamInEye_LastServerIP", trimmedIp);
+                PlayerPrefs.Save();
+
+                _userCancelledConnect = false;
+                DedicatedServerBootstrap.ConfigureMultipassClientTransport(nm, _useBayouTcp);
+                nm.TransportManager.Transport.SetClientAddress(trimmedIp);
                 nm.TransportManager.Transport.SetPort(_port);
                 nm.ClientManager.StartConnection();
+                string modeLabel = _useBayouTcp ? "TCP/WS" : "UDP";
+                HandleBanner($"Connecting to {trimmedIp}:{_port} ({modeLabel})...", Color.cyan);
             }
 
 #if !UNITY_WEBGL || UNITY_EDITOR
@@ -229,7 +330,7 @@ public class MultiplayerHud : MonoBehaviour
             {
                 if (GUILayout.Button("Start Host (Server + Client)", _buttonStyle, GUILayout.Height(btnH)))
                 {
-                    DedicatedServerBootstrap.ConfigureMultipassClientTransport(nm);
+                    DedicatedServerBootstrap.ConfigureMultipassClientTransport(nm, _useBayouTcp);
                     nm.TransportManager.Transport.SetPort(_port);
                     nm.TransportManager.Transport.SetClientAddress("127.0.0.1");
                     nm.ServerManager.StartConnection();
@@ -268,6 +369,7 @@ public class MultiplayerHud : MonoBehaviour
             }
             else if (clientStarted)
             {
+                GUILayout.Label($"Server: {_address}:{_port} | Orbs in arena: {NetworkSlimePlayer.All.Count}", _boldLabelStyle);
                 if (GUILayout.Button("Disconnect", _buttonStyle, GUILayout.Height(30f * uiScale)))
                 {
                     nm.ClientManager.StopConnection();
@@ -325,7 +427,7 @@ public class MultiplayerHud : MonoBehaviour
                     GUILayout.EndHorizontal();
 
                     GUILayout.BeginHorizontal();
-                    if (GUILayout.Button("[T] Teleport", _buttonStyle)) local.TriggerCheatTeleport();
+                    if (GUILayout.Button("[T] TP Finish", _buttonStyle)) local.TriggerCheatTeleport();
                     if (GUILayout.Button("[G] Score=99", _buttonStyle)) local.TriggerCheatScoreAndGodMode();
                     GUILayout.EndHorizontal();
                 }
@@ -360,14 +462,23 @@ public class MultiplayerHud : MonoBehaviour
         // Top-Center Scoreboard & Match Timer
         if (gs != null && (serverStarted || clientStarted))
         {
-            float boardW = Mathf.Min(380f * uiScale, safeWidth * 0.5f);
+            float boardW = Mathf.Min(450f * uiScale, safeWidth * 0.58f);
             float boardH = 54f * uiScale;
             Rect boardRect = new Rect(safeLeft + (safeWidth - boardW) * 0.5f, safeTop, boardW, boardH);
             TimeSpan ts = TimeSpan.FromSeconds(Mathf.Max(0f, gs.MatchTimer.Value));
-            string scoreText = $"SHADOW  {gs.ShadowScore.Value}  :  {gs.LightScore.Value}  LIGHT   |   {ts:mm\\:ss}";
+            string scoreText = NetworkFinishLine.Instance != null
+                ? $"SHADOW {gs.ShadowProgress.Value:F0}% ({gs.ShadowScore.Value})  vs  ({gs.LightScore.Value}) {gs.LightProgress.Value:F0}% LIGHT  |  {ts:mm\\:ss}"
+                : $"SHADOW  {gs.ShadowScore.Value}  :  {gs.LightScore.Value}  LIGHT   |   {ts:mm\\:ss}";
             GUI.Box(boardRect, scoreText, _scoreStyle);
 
-            if (gs.Phase.Value == (int)MatchPhase.Finished && clientStarted)
+            if (gs.Phase.Value == (int)MatchPhase.WaitingForPlayers && clientStarted)
+            {
+                float waitW = Mathf.Min(460f * uiScale, safeWidth * 0.7f);
+                float waitH = 54f * uiScale;
+                Rect waitRect = new Rect(safeLeft + (safeWidth - waitW) * 0.5f, safeTop + boardH + 12f, waitW, waitH);
+                GUI.Box(waitRect, "WAITING FOR SECOND PLAYER...\nMatch starts when both Shadow & Light join", _bannerStyle);
+            }
+            else if (gs.Phase.Value == (int)MatchPhase.Finished && clientStarted)
             {
                 Rect rematchRect = new Rect(safeLeft + (safeWidth - 180f * uiScale) * 0.5f, safeTop + boardH + 8f, 180f * uiScale, 36f * uiScale);
                 if (GUI.Button(rematchRect, "Play Rematch", _buttonStyle))

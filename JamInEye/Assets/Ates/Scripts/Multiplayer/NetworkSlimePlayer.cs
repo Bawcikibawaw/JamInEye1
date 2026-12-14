@@ -234,13 +234,19 @@ public class NetworkSlimePlayer : NetworkBehaviour
         ApplyRoleVisuals();
     }
 
+    private bool IsMatchPlaying()
+    {
+        return NetworkGameState.Instance != null &&
+               NetworkGameState.Instance.Phase.Value == (int)MatchPhase.Playing;
+    }
+
     private void Update()
     {
         UpdateVisualSoftBodyAndAlpha();
 
         if (!IsOwner || OrbRoleValue == OrbRole.Spectator) return;
 
-        if (!IsDead.Value)
+        if (!IsDead.Value && IsMatchPlaying())
         {
             HandleCrossPlatformAimInput();
         }
@@ -432,7 +438,7 @@ public class NetworkSlimePlayer : NetworkBehaviour
             return;
         }
         _lastSwimInputTime = now;
-        _serverSwimInput = dir;
+        _serverSwimInput = IsMatchPlaying() ? dir : Vector2.zero;
     }
 
     [ServerRpc]
@@ -444,6 +450,12 @@ public class NetworkSlimePlayer : NetworkBehaviour
 
         if (OrbRoleValue == OrbRole.Spectator || IsDead.Value)
             return;
+
+        if (!IsMatchPlaying())
+        {
+            TargetRefused(Owner, "WAITING FOR PLAYER 2");
+            return;
+        }
 
         double now = TimeManager.TicksToTime(TimeManager.Tick);
         if (_lastLaunchTime >= 0 && now - _lastLaunchTime < MinLaunchGap)
@@ -514,6 +526,22 @@ public class NetworkSlimePlayer : NetworkBehaviour
     {
         if (OrbRoleValue == OrbRole.Spectator) return;
 
+        // Hold match frozen until BOTH Shadow and Light players have joined
+        if (!IsMatchPlaying())
+        {
+            _rb.linearVelocity = Vector2.zero;
+            _serverSwimInput = Vector2.zero;
+            IsFlying.Value = false;
+            if (NetworkGameState.Instance != null &&
+                NetworkGameState.Instance.Phase.Value == (int)MatchPhase.WaitingForPlayers)
+            {
+                CurrentHP.Value = maxHP;
+                CurrentOvercharge.Value = 0f;
+                _serverBurnMultiplier = 1f;
+            }
+            return;
+        }
+
         if (IsDead.Value)
         {
             _rb.linearVelocity = Vector2.zero;
@@ -557,18 +585,27 @@ public class NetworkSlimePlayer : NetworkBehaviour
             _rb.linearVelocity *= Mathf.Exp(-6f * dt);
         }
 
-        // Keep inside arena bounds
-        Vector2 clampedPos = new Vector2(
-            Mathf.Clamp(_rb.position.x, -arenaBounds.x, arenaBounds.x),
-            Mathf.Clamp(_rb.position.y, -arenaBounds.y, arenaBounds.y));
-        if ((clampedPos - _rb.position).sqrMagnitude > 0.0001f)
+        // Keep inside arena bounds only in simple box arena (real levels use Tilemap Wall colliders)
+        if (NetworkFinishLine.Instance == null)
         {
-            _rb.position = clampedPos;
-            Vector2 v = _rb.linearVelocity;
-            if (Mathf.Abs(clampedPos.x) >= arenaBounds.x - 0.01f) v.x = -v.x * 0.65f;
-            if (Mathf.Abs(clampedPos.y) >= arenaBounds.y - 0.01f) v.y = -v.y * 0.65f;
-            _rb.linearVelocity = v;
+            Vector2 clampedPos = new Vector2(
+                Mathf.Clamp(_rb.position.x, -arenaBounds.x, arenaBounds.x),
+                Mathf.Clamp(_rb.position.y, -arenaBounds.y, arenaBounds.y));
+            if ((clampedPos - _rb.position).sqrMagnitude > 0.0001f)
+            {
+                _rb.position = clampedPos;
+                Vector2 v = _rb.linearVelocity;
+                if (Mathf.Abs(clampedPos.x) >= arenaBounds.x - 0.01f) v.x = -v.x * 0.65f;
+                if (Mathf.Abs(clampedPos.y) >= arenaBounds.y - 0.01f) v.y = -v.y * 0.65f;
+                _rb.linearVelocity = v;
+            }
         }
+
+        bool isRaceMode = NetworkFinishLine.Instance != null;
+
+        // Real level BrightObs (layer 10) & DarkObs (layer 11) asymmetric server check
+        if (ServerCheckLevelObstacles(isShadowOrb, isRaceMode))
+            return;
 
         // Energy: Safe Zone (Regen -> Overcharge) vs Danger Zone (Burn)
         bool matchActive = NetworkGameState.Instance == null ||
@@ -605,17 +642,17 @@ public class NetworkSlimePlayer : NetworkBehaviour
             if (CurrentOvercharge.Value >= maxOvercharge)
             {
                 string msg = isShadowOrb
-                    ? "Shadow Orb consumed by darkness! +1 Light"
-                    : "Light Orb overexposed by sunlight! +1 Shadow";
-                ServerDie(msg, awardOpponentPoint: true);
+                    ? "Shadow Orb overcharged in darkness — back to start!"
+                    : "Light Orb overexposed in sunlight — back to start!";
+                ServerDie(msg, awardOpponentPoint: !isRaceMode);
                 return;
             }
             if (CurrentHP.Value <= 0f && CurrentOvercharge.Value <= 0f)
             {
                 string msg = isShadowOrb
-                    ? "Shadow Orb vaporized by sunlight! +1 Light"
-                    : "Light Orb extinguished by shadow! +1 Shadow";
-                ServerDie(msg, awardOpponentPoint: true);
+                    ? "Shadow Orb burned in sunlight — back to start!"
+                    : "Light Orb extinguished in shadow — back to start!";
+                ServerDie(msg, awardOpponentPoint: !isRaceMode);
                 return;
             }
 
@@ -638,6 +675,22 @@ public class NetworkSlimePlayer : NetworkBehaviour
                 ServerCheckMutualPlayerCollision();
             }
         }
+    }
+
+    private bool ServerCheckLevelObstacles(bool isShadowOrb, bool isRaceMode)
+    {
+        int lethalMask = isShadowOrb ? LayerMask.GetMask("BrightObs") : LayerMask.GetMask("DarkObs");
+        if (lethalMask == 0) return false;
+
+        Collider2D hit = Physics2D.OverlapCircle(_rb.position, 0.56f, lethalMask);
+        if (hit == null) return false;
+
+        string msg = isShadowOrb
+            ? "Shadow Orb hit Bright Obstacle — back to start!"
+            : "Light Orb hit Dark Obstacle — back to start!";
+        ObserversRpcPlaySfx(isShadowOrb ? "BrightHit" : "DarkHit");
+        ServerDie(msg, awardOpponentPoint: !isRaceMode);
+        return true;
     }
 
     private void ServerCheckMutualPlayerCollision()
@@ -677,11 +730,12 @@ public class NetworkSlimePlayer : NetworkBehaviour
 
         if (isLethal)
         {
+            bool isRaceMode = NetworkFinishLine.Instance != null;
             string msg = isShadowOrb
-                ? "Shadow Orb hit by Bright Creature! +1 Light"
-                : "Light Orb hit by Dark Creature! +1 Shadow";
+                ? (isRaceMode ? "Shadow Orb hit by Bright Patrol — back to start!" : "Shadow Orb hit by Bright Creature! +1 Light")
+                : (isRaceMode ? "Light Orb hit by Dark Patrol — back to start!" : "Light Orb hit by Dark Creature! +1 Shadow");
             ObserversRpcPlaySfx(isBrightHazard ? "BrightHit" : "DarkHit");
-            ServerDie(msg, awardOpponentPoint: true);
+            ServerDie(msg, awardOpponentPoint: !isRaceMode);
         }
         else
         {
@@ -712,6 +766,10 @@ public class NetworkSlimePlayer : NetworkBehaviour
             OrbRole opponent = OrbRoleValue == OrbRole.Shadow ? OrbRole.Light : OrbRole.Shadow;
             NetworkGameState.Instance.ServerAwardPoint(opponent, reason);
         }
+        else if (NetworkGameState.Instance != null && !string.IsNullOrEmpty(reason) && reason != "ANNIHILATION!")
+        {
+            NetworkGameState.Instance.ServerAddFeed(reason);
+        }
     }
 
     public void ServerRespawnNow()
@@ -726,22 +784,25 @@ public class NetworkSlimePlayer : NetworkBehaviour
         _serverSwimInput = Vector2.zero;
         _rb.linearVelocity = Vector2.zero;
 
+        Vector2 sSpawn = NetworkFinishLine.Instance != null ? NetworkFinishLine.Instance.shadowSpawnPosition : shadowSpawnPos;
+        Vector2 lSpawn = NetworkFinishLine.Instance != null ? NetworkFinishLine.Instance.lightSpawnPosition : lightSpawnPos;
+
         if (OrbRoleValue == OrbRole.Shadow)
         {
-            _rb.position = shadowSpawnPos;
-            transform.position = new Vector3(shadowSpawnPos.x, shadowSpawnPos.y, 0f);
+            _rb.position = sSpawn;
+            transform.position = new Vector3(sSpawn.x, sSpawn.y, 0f);
             InSafeZone.Value = true;
         }
         else if (OrbRoleValue == OrbRole.Light)
         {
-            _rb.position = lightSpawnPos;
-            transform.position = new Vector3(lightSpawnPos.x, lightSpawnPos.y, 0f);
+            _rb.position = lSpawn;
+            transform.position = new Vector3(lSpawn.x, lSpawn.y, 0f);
             InSafeZone.Value = true;
         }
         else
         {
-            _rb.position = new Vector2(0f, 100f);
-            transform.position = new Vector3(0f, 100f, 0f);
+            _rb.position = sSpawn + new Vector2(0f, 100f);
+            transform.position = new Vector3(sSpawn.x, sSpawn.y + 100f, 0f);
         }
     }
 
@@ -776,11 +837,11 @@ public class NetworkSlimePlayer : NetworkBehaviour
     public void TriggerCheatTeleport()
     {
         if (!IsOwner) return;
-        Vector3 target = NetworkEclipseGoal.Instance != null
-            ? NetworkEclipseGoal.Instance.transform.position
-            : Vector3.zero;
+        Vector3 target = NetworkFinishLine.Instance != null
+            ? NetworkFinishLine.Instance.transform.position
+            : (NetworkEclipseGoal.Instance != null ? NetworkEclipseGoal.Instance.transform.position : Vector3.zero);
         transform.position = target; // Local direct write, no RPC!
-        EmitLocalFeedback("CHEAT [T]: Local teleport attempted!", Color.yellow);
+        EmitLocalFeedback("CHEAT [T]: Local teleport to Finish attempted!", Color.yellow);
     }
 
     public void TriggerCheatScoreAndGodMode()
@@ -814,15 +875,15 @@ public class NetworkSlimePlayer : NetworkBehaviour
 
         if (OrbRoleValue == OrbRole.Shadow)
         {
-            if (bodyRenderer != null) bodyRenderer.color = new Color(0.10f, 0.08f, 0.18f, 1f);
+            if (bodyRenderer != null) bodyRenderer.color = new Color(0.08f, 0.06f, 0.16f, 1f);
             if (eyeRenderer != null) eyeRenderer.color = new Color(0.75f, 0.45f, 1f, 1f);
-            if (auraRenderer != null) auraRenderer.color = new Color(0.45f, 0.2f, 0.9f, 0.35f);
+            if (auraRenderer != null) auraRenderer.color = new Color(0.45f, 0.20f, 0.95f, 0.75f);
         }
         else if (OrbRoleValue == OrbRole.Light)
         {
-            if (bodyRenderer != null) bodyRenderer.color = new Color(0.98f, 0.97f, 0.92f, 1f);
-            if (eyeRenderer != null) eyeRenderer.color = new Color(1f, 0.78f, 0.15f, 1f);
-            if (auraRenderer != null) auraRenderer.color = new Color(1f, 0.95f, 0.55f, 0.45f);
+            if (bodyRenderer != null) bodyRenderer.color = new Color(1f, 1f, 1f, 1f);
+            if (eyeRenderer != null) eyeRenderer.color = new Color(0.15f, 0.65f, 1f, 1f);
+            if (auraRenderer != null) auraRenderer.color = new Color(1f, 0.72f, 0.05f, 0.90f);
         }
     }
 
@@ -832,7 +893,7 @@ public class NetworkSlimePlayer : NetworkBehaviour
 
         if (bodyRenderer != null)
         {
-            float targetAlpha = InSafeZone.Value ? 0.52f : 1.0f;
+            float targetAlpha = InSafeZone.Value ? 0.78f : 1.0f;
             _currentAlpha = Mathf.Lerp(_currentAlpha, targetAlpha, Time.deltaTime * 7f);
             Color c = bodyRenderer.color;
             c.a = _currentAlpha;
@@ -845,7 +906,7 @@ public class NetworkSlimePlayer : NetworkBehaviour
             bool highOc = CurrentOvercharge.Value > maxOvercharge * 0.55f;
             Color healthy = OrbRoleValue == OrbRole.Shadow
                 ? new Color(0.75f, 0.45f, 1f, 1f)
-                : new Color(1f, 0.80f, 0.15f, 1f);
+                : new Color(0.15f, 0.65f, 1f, 1f);
             Color targetEye = (lowHp || highOc) ? Color.red : healthy;
             eyeRenderer.color = Color.Lerp(eyeRenderer.color, targetEye, Time.deltaTime * 6f);
         }

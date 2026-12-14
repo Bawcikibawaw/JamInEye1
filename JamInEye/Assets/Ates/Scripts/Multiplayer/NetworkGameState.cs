@@ -12,14 +12,16 @@ public class NetworkGameState : NetworkBehaviour
     public static NetworkGameState Instance { get; private set; }
 
     [Header("Match Rules (Server Authoritative)")]
-    public int defaultWinningScore = 5;
+    public int defaultWinningScore = 1;
     public float defaultMatchDuration = 180f;
     public int maxFeedEntries = 6;
 
     // Server-authoritative synchronized state (replicated to all & late joiners)
     public readonly SyncVar<int> ShadowScore = new SyncVar<int>(0);
     public readonly SyncVar<int> LightScore = new SyncVar<int>(0);
-    public readonly SyncVar<int> WinningScore = new SyncVar<int>(5);
+    public readonly SyncVar<float> ShadowProgress = new SyncVar<float>(0f);
+    public readonly SyncVar<float> LightProgress = new SyncVar<float>(0f);
+    public readonly SyncVar<int> WinningScore = new SyncVar<int>(1);
     public readonly SyncVar<int> Phase = new SyncVar<int>((int)MatchPhase.WaitingForPlayers);
     public readonly SyncVar<int> WinnerRole = new SyncVar<int>(-1);
     public readonly SyncVar<float> MatchTimer = new SyncVar<float>(180f);
@@ -50,6 +52,8 @@ public class NetworkGameState : NetworkBehaviour
         WinningScore.Value = defaultWinningScore;
         ShadowScore.Value = 0;
         LightScore.Value = 0;
+        ShadowProgress.Value = 0f;
+        LightProgress.Value = 0f;
         WinnerRole.Value = -1;
         MatchTimer.Value = defaultMatchDuration;
         Phase.Value = (int)MatchPhase.WaitingForPlayers;
@@ -98,14 +102,20 @@ public class NetworkGameState : NetworkBehaviour
         if (Phase.Value == (int)MatchPhase.WaitingForPlayers && hasShadow && hasLight)
         {
             Phase.Value = (int)MatchPhase.Playing;
-            MatchTimer.Value = defaultMatchDuration;
+            for (int i = 0; i < NetworkSlimePlayer.All.Count; i++)
+            {
+                NetworkSlimePlayer p = NetworkSlimePlayer.All[i];
+                if (p != null && p.OrbRoleValue != OrbRole.Spectator)
+                    p.ServerRespawnNow();
+            }
             ServerAddFeed("Both orbs connected! Match started!");
-            ObserversRpcFlash("SHADOW vs LIGHT — BEGIN!", Color.cyan);
+            ObserversRpcFlash("BOTH PLAYERS READY — SHADOW vs LIGHT!", Color.cyan);
         }
         else if (Phase.Value == (int)MatchPhase.Playing && (!hasShadow || !hasLight))
         {
-            LastBanner.Value = "Waiting for opponent to reconnect...";
-            ServerAddFeed("A player disconnected.");
+            Phase.Value = (int)MatchPhase.WaitingForPlayers;
+            LastBanner.Value = "Waiting for second player...";
+            ServerAddFeed("A player disconnected — match paused until 2 players are connected.");
         }
     }
 
@@ -158,12 +168,47 @@ public class NetworkGameState : NetworkBehaviour
         Debug.Log($"[Server Match] {entry}");
     }
 
+    public void ServerPlayerReachedFinish(OrbRole winner)
+    {
+        if (!IsServerInitialized) return;
+        if (Phase.Value != (int)MatchPhase.Playing) return;
+
+        if (winner == OrbRole.Shadow)
+            ShadowScore.Value++;
+        else if (winner == OrbRole.Light)
+            LightScore.Value++;
+        else
+            return;
+
+        string winnerName = winner == OrbRole.Shadow ? "SHADOW ORB" : "LIGHT ORB";
+        if (ShadowScore.Value >= WinningScore.Value || LightScore.Value >= WinningScore.Value)
+        {
+            ServerDeclareWinner(winner, $"{winnerName} REACHED THE END — WINS!");
+        }
+        else
+        {
+            string msg = $"{winnerName} reached the finish! ({ShadowScore.Value} - {LightScore.Value})";
+            ServerAddFeed(msg);
+            ObserversRpcFlash(msg, Color.yellow);
+            for (int i = 0; i < NetworkSlimePlayer.All.Count; i++)
+            {
+                NetworkSlimePlayer p = NetworkSlimePlayer.All[i];
+                if (p != null && p.OrbRoleValue != OrbRole.Spectator)
+                    p.ServerRespawnNow();
+            }
+        }
+    }
+
     private void ServerFinishByTime()
     {
         if (ShadowScore.Value > LightScore.Value)
             ServerDeclareWinner(OrbRole.Shadow, "TIME UP — SHADOW ORB WINS!");
         else if (LightScore.Value > ShadowScore.Value)
             ServerDeclareWinner(OrbRole.Light, "TIME UP — LIGHT ORB WINS!");
+        else if (ShadowProgress.Value > LightProgress.Value + 0.5f)
+            ServerDeclareWinner(OrbRole.Shadow, "TIME UP — SHADOW ORB CLOSER TO FINISH!");
+        else if (LightProgress.Value > ShadowProgress.Value + 0.5f)
+            ServerDeclareWinner(OrbRole.Light, "TIME UP — LIGHT ORB CLOSER TO FINISH!");
         else
             ServerDeclareWinner(OrbRole.Spectator, "TIME UP — DRAW!");
     }
@@ -186,12 +231,27 @@ public class NetworkGameState : NetworkBehaviour
 
         ShadowScore.Value = 0;
         LightScore.Value = 0;
+        ShadowProgress.Value = 0f;
+        LightProgress.Value = 0f;
         WinnerRole.Value = -1;
         MatchTimer.Value = defaultMatchDuration;
-        Phase.Value = (int)MatchPhase.Playing;
+
+        bool hasShadow = false;
+        bool hasLight = false;
+        for (int i = 0; i < NetworkSlimePlayer.All.Count; i++)
+        {
+            NetworkSlimePlayer p = NetworkSlimePlayer.All[i];
+            if (p == null) continue;
+            if (p.OrbRoleValue == OrbRole.Shadow) hasShadow = true;
+            else if (p.OrbRoleValue == OrbRole.Light) hasLight = true;
+            if (p.OrbRoleValue != OrbRole.Spectator)
+                p.ServerRespawnNow();
+        }
+
+        Phase.Value = (hasShadow && hasLight) ? (int)MatchPhase.Playing : (int)MatchPhase.WaitingForPlayers;
         Feed.Clear();
         ServerAddFeed("Rematch started by server!");
-        ObserversRpcFlash("REMATCH — SHADOW vs LIGHT!", Color.cyan);
+        ObserversRpcFlash("REMATCH — RACE TO THE END!", Color.cyan);
 
         if (NetworkEclipseGoal.Instance != null)
             NetworkEclipseGoal.Instance.ServerRespawnAtNextPoint();

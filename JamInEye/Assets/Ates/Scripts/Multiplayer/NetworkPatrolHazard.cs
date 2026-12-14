@@ -112,6 +112,10 @@ public class NetworkPatrolHazard : NetworkBehaviour
     private void OnTick()
     {
         if (!IsServerInitialized) return;
+        if (NetworkGameState.Instance == null ||
+            NetworkGameState.Instance.Phase.Value != (int)MatchPhase.Playing)
+            return;
+
         float dt = (float)TimeManager.TickDelta;
 
         ServerAdvancePatrol(dt);
